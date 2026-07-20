@@ -145,14 +145,17 @@ private:
     std::optional<Rectangle> last_rectangle_{};
 };
 
-// The processor consumes an unmodified 160x96 grayscale frame. Full-frame and
-// ROI detection retain the same precision. Results are returned in the 320x192
-// capture coordinate system.
+// The two-input overload keeps 160x96 global search while using the original
+// 320x192 pixels for locked ROI tracking and periodic long-range recovery.
+// Results are returned in the 320x192 capture coordinate system.
 class VisionProcessor {
 public:
     VisionProcessor();
 
     VisionResult process(const cv::Mat &detection_gray, std::uint64_t now_ms);
+    VisionResult process(const cv::Mat &detection_gray,
+                         const cv::Mat &capture_gray,
+                         std::uint64_t now_ms);
     void reset();
 
     const std::optional<Rectangle> &last_detection_rectangle() const
@@ -166,11 +169,21 @@ public:
     }
 
 private:
+    VisionResult process_impl(const cv::Mat &detection_gray,
+                              const cv::Mat *capture_gray,
+                              std::uint64_t now_ms);
     std::vector<Rectangle> detect_full(const cv::Mat &detection_gray);
     std::vector<Rectangle> detect_roi_exact(const cv::Mat &detection_gray,
                                             const cv::Rect &roi);
     std::vector<Rectangle> detect_roi_fallback(const cv::Mat &detection_gray,
                                                const cv::Rect &roi);
+    std::vector<Rectangle> detect_capture_full(const cv::Mat &capture_gray);
+    std::vector<Rectangle> detect_capture_roi_exact(
+        const cv::Mat &capture_gray,
+        const cv::Rect &roi);
+    std::vector<Rectangle> detect_capture_roi_fallback(
+        const cv::Mat &capture_gray,
+        const cv::Rect &roi);
     std::optional<Rectangle> select_best(
         const std::vector<Rectangle> &rectangles) const;
     std::optional<Rectangle> select_associated(
@@ -178,6 +191,9 @@ private:
         const Rectangle &predicted,
         double maximum_center_ratio) const;
     std::optional<Rectangle> confirm_acquisition(
+        const std::optional<Rectangle> &candidate,
+        std::uint64_t now_ms);
+    std::optional<Rectangle> confirm_high_resolution_acquisition(
         const std::optional<Rectangle> &candidate,
         std::uint64_t now_ms);
     Rectangle predict_from_last(std::uint64_t now_ms) const;
@@ -189,9 +205,16 @@ private:
     cv::Mat global_edge_buffer_{};
     cv::Mat roi_frame_{};
     cv::Mat roi_edge_buffer_{};
+    cv::Mat capture_global_frame_{};
+    cv::Mat capture_global_edge_buffer_{};
+    cv::Mat capture_roi_frame_{};
+    cv::Mat capture_roi_edge_buffer_{};
     std::optional<Rectangle> pending_acquisition_{};
     std::uint64_t pending_acquisition_ms_ = 0;
     int pending_acquisition_count_ = 0;
+    std::optional<Rectangle> pending_high_resolution_acquisition_{};
+    std::uint64_t pending_high_resolution_acquisition_ms_ = 0;
+    int pending_high_resolution_acquisition_count_ = 0;
     std::optional<Rectangle> last_lock_rectangle_{};
     std::optional<cv::Point2d> last_measured_center_{};
     std::uint64_t last_lock_ms_ = 0;
@@ -199,6 +222,7 @@ private:
     bool have_last_lock_time_ = false;
     bool have_last_measured_time_ = false;
     cv::Point2d measured_velocity_{};
+    std::uint64_t frame_sequence_ = 0;
 };
 
 } // namespace rectcam
