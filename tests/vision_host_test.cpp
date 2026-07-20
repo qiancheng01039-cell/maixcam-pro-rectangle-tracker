@@ -98,6 +98,25 @@ cv::Mat make_distant_target_frame(int x,
     return frame;
 }
 
+cv::Mat make_capture_target_frame(int x,
+                                  int y,
+                                  int width,
+                                  int height,
+                                  int border_value = 252)
+{
+    cv::Mat frame(rectcam::config::kImageHeight,
+                  rectcam::config::kImageWidth,
+                  CV_8UC1,
+                  cv::Scalar(72));
+    cv::rectangle(frame,
+                  cv::Point(x, y),
+                  cv::Point(x + width - 1, y + height - 1),
+                  cv::Scalar(border_value),
+                  2,
+                  cv::LINE_8);
+    return frame;
+}
+
 void test_tone_lut()
 {
     const rectcam::ToneLut lut = rectcam::make_tone_lut();
@@ -608,6 +627,143 @@ void test_distant_target_motion_and_distractors()
               std::to_string(ellipse_result.global_attempted ? 1 : 0) + ")");
 }
 
+void test_high_resolution_roi_and_anchor_reacquire()
+{
+    const cv::Mat initial_low = make_distant_target_frame(
+        60, 30, 10, 6, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        120, 60, 20, 12);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat blank_capture(rectcam::config::kImageHeight,
+                                rectcam::config::kImageWidth,
+                                CV_8UC1,
+                                cv::Scalar(72));
+
+    rectcam::VisionProcessor processor;
+    check(!processor.process(initial_low, initial_capture, 7000)
+               .has_measurement &&
+              processor.process(initial_low, initial_capture, 7020)
+                  .has_measurement,
+          "high-resolution ROI test acquires its initial low-resolution target");
+
+    const cv::Mat shifted_capture = make_capture_target_frame(
+        126, 60, 20, 12);
+    const rectcam::VisionResult tracked =
+        processor.process(blank_low, shifted_capture, 7040);
+    check(tracked.roi_attempted && !tracked.global_attempted &&
+              tracked.has_measurement &&
+              tracked.status == rectcam::VisualStatus::kOk,
+          "native ROI keeps a target when the same low-resolution frame is blank");
+
+    for (std::uint64_t now_ms = 7060; now_ms <= 7160; now_ms += 20) {
+        const rectcam::VisionResult held =
+            processor.process(blank_low, blank_capture, now_ms);
+        check(held.status == rectcam::VisualStatus::kHold,
+              "native-path miss remains HOLD through the 120 ms control window");
+    }
+    const rectcam::VisionResult lost =
+        processor.process(blank_low, blank_capture, 7180);
+    check(lost.status == rectcam::VisualStatus::kLost &&
+              processor.last_detection_rectangle().has_value(),
+          "LOST stops output but retains the visual reacquisition anchor");
+
+    const rectcam::VisionResult reacquired =
+        processor.process(blank_low, shifted_capture, 7200);
+    check(reacquired.has_measurement &&
+              reacquired.status == rectcam::VisualStatus::kOk,
+          "native ROI reacquires from the retained anchor after control is LOST");
+
+    rectcam::VisionProcessor expiry;
+    check(!expiry.process(initial_low, initial_capture, 8000).has_measurement &&
+              expiry.process(initial_low, initial_capture, 8020)
+                  .has_measurement,
+          "anchor-expiry test acquires its initial target");
+    const rectcam::VisionResult expired_candidate =
+        expiry.process(initial_low, initial_capture, 8521);
+    check(expired_candidate.status == rectcam::VisualStatus::kLost &&
+              !expired_candidate.has_measurement &&
+              !expired_candidate.roi_attempted &&
+              expired_candidate.global_attempted &&
+              !expiry.last_detection_rectangle().has_value(),
+          "a candidate after 500 ms cannot refresh an expired anchor");
+    const rectcam::VisionResult reacquired_after_expiry =
+        expiry.process(initial_low, initial_capture, 8541);
+    check(reacquired_after_expiry.has_measurement &&
+              reacquired_after_expiry.status == rectcam::VisualStatus::kOk,
+          "an expired anchor requires a fresh two-frame global acquisition");
+}
+
+void test_periodic_high_resolution_global_recovery()
+{
+    const cv::Mat capture = make_capture_target_frame(
+        134, 86, 18, 12, 112);
+    cv::Mat downsampled;
+    cv::resize(capture,
+               downsampled,
+               cv::Size(rectcam::config::kDetectionWidth,
+                        rectcam::config::kDetectionHeight),
+               0.0,
+               0.0,
+               cv::INTER_AREA);
+    cv::Mat low_work = downsampled.clone();
+    check(!rectcam::select_best_rectangle(
+               rectcam::detect_rectangles(low_work))
+               .has_value(),
+          "INTER_AREA loses the weak rectangle that remains valid at capture resolution");
+    rectcam::VisionProcessor processor;
+
+    const rectcam::VisionResult first =
+        processor.process(downsampled, capture, 9000);
+    check(first.global_attempted && !first.has_measurement,
+          "the first native global candidate waits for confirmation");
+    for (int frame = 1;
+         frame < rectcam::config::kHighResolutionRecoveryEveryFrames;
+         ++frame) {
+        const rectcam::VisionResult pending = processor.process(
+            downsampled,
+            capture,
+            9000 + static_cast<std::uint64_t>(frame * 20));
+        check(!pending.has_measurement,
+              "low-resolution misses cannot prematurely confirm native recovery");
+    }
+    const rectcam::VisionResult confirmed = processor.process(
+        downsampled,
+        capture,
+        9000 + static_cast<std::uint64_t>(
+                   rectcam::config::kHighResolutionRecoveryEveryFrames * 20));
+    check(confirmed.global_attempted && confirmed.recovered &&
+              confirmed.has_measurement &&
+              confirmed.status == rectcam::VisualStatus::kOk,
+          "two independent native global samples recover a low-resolution miss");
+}
+
+void test_high_resolution_provisional_acquisition()
+{
+    const cv::Mat first_low = make_distant_target_frame(
+        67, 43, 10, 6, 252);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat capture = make_capture_target_frame(
+        134, 86, 20, 12);
+    rectcam::VisionProcessor processor;
+
+    const rectcam::VisionResult pending =
+        processor.process(first_low, capture, 10000);
+    check(!pending.has_measurement && pending.global_attempted,
+          "one low-resolution observation creates only a provisional target");
+    const rectcam::VisionResult confirmed =
+        processor.process(blank_low, capture, 10020);
+    check(confirmed.global_attempted && confirmed.roi_attempted &&
+              confirmed.recovered && confirmed.has_measurement &&
+              confirmed.status == rectcam::VisualStatus::kOk,
+          "a native ROI confirms an intermittent low-resolution acquisition");
+}
+
 void test_overlay_colors()
 {
     cv::Mat image = cv::Mat::zeros(192, 320, CV_8UC3);
@@ -713,6 +869,9 @@ int main()
     test_global_detector_near_minimum_alignment();
     test_distant_target_recall_and_roi_fallback();
     test_distant_target_motion_and_distractors();
+    test_high_resolution_roi_and_anchor_reacquire();
+    test_periodic_high_resolution_global_recovery();
+    test_high_resolution_provisional_acquisition();
     test_overlay_colors();
     if (failures != 0) {
         std::cerr << failures << " vision host test(s) failed\n";

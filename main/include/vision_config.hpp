@@ -12,6 +12,9 @@ constexpr int kDetectionWidth = 160;
 constexpr int kDetectionHeight = 96;
 constexpr int kGlobalDetectionWidth = 160;
 constexpr int kGlobalDetectionHeight = 96;
+static_assert(kImageWidth * kDetectionHeight ==
+                  kImageHeight * kDetectionWidth,
+              "capture and detector aspect ratios must match");
 static_assert(kDetectionWidth * kGlobalDetectionHeight ==
                   kDetectionHeight * kGlobalDetectionWidth,
               "global and ROI detector aspect ratios must match");
@@ -71,6 +74,11 @@ constexpr double kAssociationMaximumAreaRatio = 4.0;
 constexpr int kAcquisitionConfirmFrames = 2;
 constexpr int kAcquisitionConfirmMaximumGapMs = 100;
 constexpr int kVisionHoldMs = 120;
+constexpr int kVisionReacquireAnchorMs = 500;
+constexpr int kHighResolutionRoiMaximumPixels =
+    kDetectionWidth * kDetectionHeight;
+constexpr int kHighResolutionRecoveryEveryFrames = 12;
+constexpr int kHighResolutionRecoveryConfirmMaximumGapMs = 300;
 constexpr bool kGlobalRecoveryOnFirstMiss = true;
 
 constexpr double kCircleRadiusRatio = 0.11;
