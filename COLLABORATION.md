@@ -15,9 +15,38 @@ Do not edit another owner's files without agreeing on the change first. Keep
 each commit limited to one area. Do not exchange whole source directories;
 exchange commit hashes or branches.
 
+The following contracts cross ownership boundaries and must be agreed on in
+`integration/v1.3` before either side changes them:
+
+- capture resolution and the vision/control coordinate system;
+- UART frame bytes, addresses, baud rate, pins, and checksum;
+- command refresh, source timeout, and fail-safe timing;
+- RPM limits, acceleration, and the meaning of STOP/PREDICT/LOST.
+
 If the gimbal work only changes the car controller and consumes the existing
 UART protocol, it does not need a branch in this repository. Keep the camera
 running the tagged v1.2.0 binary while that work is tested.
+
+## Local worktrees
+
+Use these directories. Before editing, run both checks and confirm the expected
+branch is shown and the status is clean.
+
+```powershell
+cd C:\Users\Qiancheng\Documents\Codex\2026-07-18\miaxcam-pro\outputs\maixcam_pro_rectangle_cpp_vision
+git branch --show-current
+git status --short
+```
+
+The vision directory must show `vision/long-range-v13`. The gimbal developer
+uses the same commands in `maixcam_pro_rectangle_cpp_gimbal`, which must show
+`gimbal/tuning-v13`. Do not develop directly in
+`maixcam_pro_rectangle_cpp`, because that directory is the integration branch.
+
+The repository currently has no remote. Commit hashes are shareable between
+these local worktrees, but not with another computer until a private Git remote
+is configured. For offline transfer, the integrator can create a `git bundle`
+or `git format-patch`; never copy a partially modified worktree as the handoff.
 
 ## Device deployment
 
