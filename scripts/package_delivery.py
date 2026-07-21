@@ -8,7 +8,7 @@ import zipfile
 
 
 SDK_COMMIT = "2a0502ecb20e5695b28580b3689492b7a228f9e4"
-EXCLUDED_PARTS = {"build", "dist", ".build", "__pycache__"}
+EXCLUDED_PARTS = {".git", "build", "dist", ".build", "__pycache__"}
 
 
 def sha256(path: Path) -> str:

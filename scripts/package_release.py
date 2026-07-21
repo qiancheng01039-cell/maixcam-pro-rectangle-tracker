@@ -56,7 +56,7 @@ def update_release_info(project_dir: Path, archive: Path) -> None:
     data = yaml.safe_load(release_info.read_text(encoding="utf-8"))
     data["filename"] = archive.name
     data["filesize"] = archive.stat().st_size
-    data["path"] = str(archive.resolve())
+    data["path"] = archive.name
     data["sha256sum"] = sha256(archive)
     release_info.write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False),

@@ -369,13 +369,29 @@ std::vector<Rectangle> detect_small_rectangles_fallback(
     cv::Mat &working_gray,
     cv::Size reference_size,
     cv::Point coordinate_offset,
-    cv::Mat &edge_buffer)
+    cv::Mat &edge_buffer,
+    double maximum_bounding_area,
+    double minimum_fill_ratio,
+    int canny_threshold1,
+    int canny_threshold2,
+    bool close_edges,
+    bool require_quadrilateral)
 {
     require_gray_u8(working_gray, "fallback detector frame");
     cv::Canny(working_gray,
               edge_buffer,
-              config::kCannyThreshold1,
-              config::kCannyThreshold2);
+              canny_threshold1,
+              canny_threshold2);
+    if (close_edges) {
+        static const cv::Mat close_kernel = cv::getStructuringElement(
+            cv::MORPH_RECT,
+            cv::Size(config::kFallbackMorphologyKernel,
+                     config::kFallbackMorphologyKernel));
+        cv::morphologyEx(edge_buffer,
+                         edge_buffer,
+                         cv::MORPH_CLOSE,
+                         close_kernel);
+    }
 
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(edge_buffer,
@@ -412,12 +428,45 @@ std::vector<Rectangle> detect_small_rectangles_fallback(
         }
         const double bounding_area =
             static_cast<double>(contour_box.width) * contour_box.height;
-        if (bounding_area >
-            config::kSmallFallbackMaximumBoundingArea * area_scale) {
+        if (bounding_area > maximum_bounding_area * area_scale) {
             continue;
         }
 
         const double contour_area = std::abs(cv::contourArea(contour));
+        if (require_quadrilateral) {
+            const double perimeter = cv::arcLength(contour, true);
+            if (perimeter <= kGeometryEpsilon) {
+                continue;
+            }
+            std::vector<cv::Point> approximation;
+            cv::approxPolyDP(contour,
+                             approximation,
+                             static_cast<double>(config::kApproxEpsilon) *
+                                 perimeter,
+                             true);
+            if (approximation.size() != 4 ||
+                !cv::isContourConvex(approximation)) {
+                continue;
+            }
+            bool rectangular_angles = true;
+            for (std::size_t index = 0;
+                 index < approximation.size();
+                 ++index) {
+                const cv::Point &previous =
+                    approximation[(index + 1U) % approximation.size()];
+                const cv::Point &vertex = approximation[index];
+                const cv::Point &following =
+                    approximation[(index + 3U) % approximation.size()];
+                if (std::abs(corner_cosine(previous, vertex, following)) >
+                    static_cast<double>(config::kMaximumAngleCosine)) {
+                    rectangular_angles = false;
+                    break;
+                }
+            }
+            if (!rectangular_angles) {
+                continue;
+            }
+        }
         const cv::RotatedRect rotated = cv::minAreaRect(contour);
         const double short_side =
             std::min(rotated.size.width, rotated.size.height);
@@ -430,24 +479,33 @@ std::vector<Rectangle> detect_small_rectangles_fallback(
             long_side <
                 config::kSmallFallbackMinimumLongSide * linear_scale ||
             long_side / short_side > config::kSmallFallbackMaximumAspect ||
-            contour_area / rotated_area <
-                config::kSmallFallbackMinimumFillRatio) {
+            contour_area / rotated_area < minimum_fill_ratio) {
             continue;
         }
 
         cv::Point2f rotated_points[4];
         rotated.points(rotated_points);
         bool corners_supported = true;
+        const double maximum_corner_distance =
+            config::kSmallFallbackMaximumCornerDistance * linear_scale;
+        const double maximum_corner_distance_squared =
+            maximum_corner_distance * maximum_corner_distance;
         for (const cv::Point2f &corner : rotated_points) {
-            double minimum_distance =
+            double minimum_distance_squared =
                 std::numeric_limits<double>::infinity();
             for (const cv::Point &point : contour) {
-                minimum_distance = std::min(
-                    minimum_distance,
-                    cv::norm(corner - cv::Point2f(point)));
+                const double dx = corner.x - static_cast<float>(point.x);
+                const double dy = corner.y - static_cast<float>(point.y);
+                minimum_distance_squared = std::min(
+                    minimum_distance_squared,
+                    dx * dx + dy * dy);
+                if (minimum_distance_squared <=
+                    maximum_corner_distance_squared) {
+                    break;
+                }
             }
-            if (minimum_distance >
-                config::kSmallFallbackMaximumCornerDistance * linear_scale) {
+            if (minimum_distance_squared >
+                maximum_corner_distance_squared) {
                 corners_supported = false;
                 break;
             }
@@ -999,25 +1057,30 @@ std::vector<Rectangle> VisionProcessor::detect_roi_fallback(
         roi_frame_,
         cv::Size(config::kDetectionWidth, config::kDetectionHeight),
         roi.tl(),
-        roi_edge_buffer_);
+        roi_edge_buffer_,
+        config::kSmallFallbackMaximumBoundingArea,
+        config::kSmallFallbackMinimumFillRatio,
+        config::kCannyThreshold1,
+        config::kCannyThreshold2,
+        false,
+        false);
 }
 
-std::vector<Rectangle> VisionProcessor::detect_capture_full(
+std::vector<Rectangle> VisionProcessor::detect_capture_full_fallback(
     const cv::Mat &capture_gray)
 {
     capture_gray.copyTo(capture_global_frame_);
-    const double scale_x = static_cast<double>(config::kImageWidth) /
-                           config::kDetectionWidth;
-    const double scale_y = static_cast<double>(config::kImageHeight) /
-                           config::kDetectionHeight;
-    return detect_rectangles(
+    return detect_small_rectangles_fallback(
         capture_global_frame_,
         cv::Size(config::kImageWidth, config::kImageHeight),
         cv::Point(),
-        config::kMinimumArea * scale_x * scale_y,
-        config::kMinimumSide * std::min(scale_x, scale_y),
-        &capture_global_edge_buffer_,
-        config::kGlobalGaussianBlurSize);
+        capture_global_edge_buffer_,
+        config::kNativeRecoveryMaximumBoundingAreaAtDetectionScale,
+        config::kNativeRecoveryMinimumFillRatio,
+        config::kFallbackCannyThreshold1,
+        config::kFallbackCannyThreshold2,
+        true,
+        true);
 }
 
 std::vector<Rectangle> VisionProcessor::detect_capture_roi_exact(
@@ -1047,7 +1110,13 @@ std::vector<Rectangle> VisionProcessor::detect_capture_roi_fallback(
         capture_roi_frame_,
         cv::Size(config::kImageWidth, config::kImageHeight),
         roi.tl(),
-        capture_roi_edge_buffer_);
+        capture_roi_edge_buffer_,
+        config::kSmallFallbackMaximumBoundingArea,
+        config::kSmallFallbackMinimumFillRatio,
+        config::kFallbackCannyThreshold1,
+        config::kFallbackCannyThreshold2,
+        true,
+        false);
 }
 
 std::optional<Rectangle> VisionProcessor::select_best(
@@ -1114,14 +1183,8 @@ std::optional<Rectangle> VisionProcessor::confirm_high_resolution_acquisition(
     std::uint64_t now_ms)
 {
     if (!candidate.has_value()) {
-        if (pending_high_resolution_acquisition_.has_value() &&
-            elapsed_tick_ms(now_ms,
-                            pending_high_resolution_acquisition_ms_) >
-                static_cast<std::uint32_t>(
-                    config::kHighResolutionRecoveryConfirmMaximumGapMs)) {
-            pending_high_resolution_acquisition_.reset();
-            pending_high_resolution_acquisition_count_ = 0;
-        }
+        pending_high_resolution_acquisition_.reset();
+        pending_high_resolution_acquisition_count_ = 0;
         return std::nullopt;
     }
     if (config::kAcquisitionConfirmFrames <= 1) {
@@ -1151,6 +1214,7 @@ std::optional<Rectangle> VisionProcessor::confirm_high_resolution_acquisition(
     }
     pending_high_resolution_acquisition_.reset();
     pending_high_resolution_acquisition_count_ = 0;
+    native_confirmation_retry_due_ = false;
     return candidate;
 }
 
@@ -1159,8 +1223,11 @@ Rectangle VisionProcessor::predict_from_last(std::uint64_t now_ms) const
     if (!last_lock_rectangle_.has_value()) {
         throw std::logic_error("cannot predict without a locked rectangle");
     }
-    const std::uint32_t elapsed =
+    const std::uint32_t elapsed_unclamped =
         have_last_lock_time_ ? elapsed_tick_ms(now_ms, last_lock_ms_) : 0U;
+    const std::uint32_t elapsed = std::min(
+        elapsed_unclamped,
+        static_cast<std::uint32_t>(config::kRoiPredictionMaximumAgeMs));
     const double prediction_x = std::max(
         -config::kRoiMaximumPredictionX,
         std::min(config::kRoiMaximumPredictionX,
@@ -1181,6 +1248,8 @@ void VisionProcessor::accept_measurement(const Rectangle &rectangle,
     pending_acquisition_count_ = 0;
     pending_high_resolution_acquisition_.reset();
     pending_high_resolution_acquisition_count_ = 0;
+    native_confirmation_retry_due_ = false;
+    native_stale_recovery_attempted_ = false;
     const cv::Point2d center = rectangle_geometry(rectangle).center;
     const std::uint32_t elapsed_ms =
         have_last_measured_time_
@@ -1204,6 +1273,11 @@ void VisionProcessor::accept_measurement(const Rectangle &rectangle,
 
 void VisionProcessor::clear_lock_state()
 {
+    pending_high_resolution_acquisition_.reset();
+    pending_high_resolution_acquisition_ms_ = 0;
+    pending_high_resolution_acquisition_count_ = 0;
+    native_confirmation_retry_due_ = false;
+    native_stale_recovery_attempted_ = false;
     last_lock_rectangle_.reset();
     last_measured_center_.reset();
     last_lock_ms_ = 0;
@@ -1261,9 +1335,21 @@ VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
     VisionResult result;
     std::optional<Rectangle> detected;
     std::optional<Rectangle> capture_detected;
+    const bool native_recovery_periodic_due =
+        capture_gray != nullptr &&
+        config::kHighResolutionRecoveryEveryFrames > 0 &&
+        frame_sequence_ % static_cast<std::uint64_t>(
+            config::kHighResolutionRecoveryEveryFrames) == 0U;
+    const bool native_confirmation_retry = native_confirmation_retry_due_;
+    const bool native_recovery_due = capture_gray != nullptr &&
+        (native_recovery_periodic_due ||
+         native_confirmation_retry);
     const bool had_lock = last_lock_rectangle_.has_value();
     if (had_lock) {
         const Rectangle predicted = predict_from_last(now_ms);
+        const std::uint32_t anchor_age_ms = have_last_lock_time_
+            ? elapsed_tick_ms(now_ms, last_lock_ms_)
+            : 0U;
         bool attempted_capture_roi = false;
         if (capture_gray != nullptr) {
             const Rectangle capture_predicted = scale_rectangle(
@@ -1281,6 +1367,7 @@ VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
                     detect_capture_roi_exact(*capture_gray, *roi),
                     capture_predicted,
                     config::kAssociationMaximumCenterRatio);
+                result.roi_exact_used = capture_detected.has_value();
                 if (!capture_detected.has_value()) {
                     result.roi_fallback_attempted = true;
                     capture_detected = select_associated(
@@ -1305,6 +1392,7 @@ VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
                     detect_roi_exact(detection_gray, *roi),
                     predicted,
                     config::kAssociationMaximumCenterRatio);
+                result.roi_exact_used = detected.has_value();
                 if (!detected.has_value()) {
                     result.roi_fallback_attempted = true;
                     detected = select_associated(
@@ -1315,18 +1403,74 @@ VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
                 }
             }
         }
-        if (!detected.has_value() && config::kGlobalRecoveryOnFirstMiss) {
+        const bool stale_lock_age_due = have_last_lock_time_ &&
+            anchor_age_ms >= static_cast<std::uint32_t>(
+                config::kNativeRecoveryAfterMissMs);
+        const bool native_recovery_for_stale_lock =
+            !detected.has_value() && capture_gray != nullptr &&
+            stale_lock_age_due &&
+            (native_recovery_due || !native_stale_recovery_attempted_);
+        bool native_retry_failed = false;
+        if (native_recovery_for_stale_lock) {
+            native_stale_recovery_attempted_ = true;
+            native_confirmation_retry_due_ = false;
             result.global_attempted = true;
-            detected = select_associated(detect_full(detection_gray),
-                                         predicted,
-                                         config::kGlobalRecoveryMaximumCenterRatio);
+            result.native_global_attempted = true;
+            const std::vector<Rectangle> native_rectangles =
+                detect_capture_full_fallback(*capture_gray);
+            const Rectangle capture_predicted = scale_rectangle(
+                predicted, capture_scale_x, capture_scale_y);
+            std::optional<Rectangle> native_candidate = select_associated(
+                native_rectangles,
+                capture_predicted,
+                config::kNativeRecoveryMaximumCenterRatio);
+            if (!native_candidate.has_value()) {
+                native_candidate = select_best(native_rectangles);
+            }
+            result.native_global_candidate = native_candidate.has_value();
+            capture_detected = confirm_high_resolution_acquisition(
+                native_candidate, now_ms);
+            if (!capture_detected.has_value()) {
+                if (native_confirmation_retry) {
+                    pending_high_resolution_acquisition_.reset();
+                    pending_high_resolution_acquisition_count_ = 0;
+                    native_retry_failed = true;
+                } else if (native_candidate.has_value()) {
+                    native_confirmation_retry_due_ = true;
+                }
+            }
+            if (capture_detected.has_value()) {
+                detected = scale_rectangle(*capture_detected,
+                                           1.0 / capture_scale_x,
+                                           1.0 / capture_scale_y);
+                result.native_global_used = true;
+            }
+            result.recovered = detected.has_value();
+        }
+        if (!detected.has_value() &&
+            (!native_recovery_for_stale_lock || native_retry_failed ||
+             !result.native_global_candidate) &&
+            config::kGlobalRecoveryOnFirstMiss) {
+            result.global_attempted = true;
+            result.low_global_attempted = true;
+            const std::vector<Rectangle> low_rectangles =
+                detect_full(detection_gray);
+            result.low_global_candidate = !low_rectangles.empty();
+            detected = select_associated(
+                low_rectangles,
+                predicted,
+                config::kGlobalRecoveryMaximumCenterRatio);
+            result.low_global_used = detected.has_value();
             result.recovered = detected.has_value();
         }
     } else {
         result.global_attempted = true;
+        result.low_global_attempted = true;
         const std::optional<Rectangle> global_candidate =
             select_best(detect_full(detection_gray));
+        result.low_global_candidate = global_candidate.has_value();
         detected = confirm_acquisition(global_candidate, now_ms);
+        result.low_global_used = detected.has_value();
         if (!detected.has_value() && !global_candidate.has_value() &&
             capture_gray != nullptr && pending_acquisition_.has_value()) {
             const Rectangle capture_pending = scale_rectangle(
@@ -1344,13 +1488,16 @@ VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
                         detect_capture_roi_exact(*capture_gray, *pending_roi),
                         capture_pending,
                         config::kAssociationMaximumCenterRatio);
+                const bool exact_candidate =
+                    high_resolution_candidate.has_value();
+                bool fallback_candidate = false;
                 if (!high_resolution_candidate.has_value()) {
                     result.roi_fallback_attempted = true;
                     high_resolution_candidate = select_associated(
                         detect_capture_roi_fallback(*capture_gray, *pending_roi),
                         capture_pending,
                         config::kAssociationMaximumCenterRatio);
-                    result.roi_fallback_used =
+                    fallback_candidate =
                         high_resolution_candidate.has_value();
                 }
                 if (high_resolution_candidate.has_value()) {
@@ -1361,31 +1508,35 @@ VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
                     detected = confirm_acquisition(detector_candidate, now_ms);
                     if (detected.has_value()) {
                         capture_detected = high_resolution_candidate;
+                        result.roi_exact_used = exact_candidate;
+                        result.roi_fallback_used = fallback_candidate;
                         result.recovered = true;
                     }
                 }
             }
         }
-        const bool high_resolution_recovery_due =
-            capture_gray != nullptr &&
-            config::kHighResolutionRecoveryEveryFrames > 0 &&
-            frame_sequence_ % static_cast<std::uint64_t>(
-                config::kHighResolutionRecoveryEveryFrames) == 0U;
-        if (!detected.has_value() && !global_candidate.has_value() &&
-            high_resolution_recovery_due) {
+        if (!detected.has_value() && native_recovery_due) {
+            native_confirmation_retry_due_ = false;
+            result.native_global_attempted = true;
             const std::optional<Rectangle> high_resolution_candidate =
-                select_best(detect_capture_full(*capture_gray));
-            std::optional<Rectangle> detector_candidate;
-            if (high_resolution_candidate.has_value()) {
-                detector_candidate = scale_rectangle(
-                    *high_resolution_candidate,
-                    1.0 / capture_scale_x,
-                    1.0 / capture_scale_y);
+                select_best(detect_capture_full_fallback(*capture_gray));
+            result.native_global_candidate =
+                high_resolution_candidate.has_value();
+            capture_detected = confirm_high_resolution_acquisition(
+                high_resolution_candidate, now_ms);
+            if (!capture_detected.has_value()) {
+                if (native_confirmation_retry) {
+                    pending_high_resolution_acquisition_.reset();
+                    pending_high_resolution_acquisition_count_ = 0;
+                } else if (high_resolution_candidate.has_value()) {
+                    native_confirmation_retry_due_ = true;
+                }
             }
-            detected = confirm_high_resolution_acquisition(
-                detector_candidate, now_ms);
-            if (detected.has_value()) {
-                capture_detected = high_resolution_candidate;
+            if (capture_detected.has_value()) {
+                detected = scale_rectangle(*capture_detected,
+                                           1.0 / capture_scale_x,
+                                           1.0 / capture_scale_y);
+                result.native_global_used = true;
                 result.recovered = true;
             }
         }
@@ -1427,6 +1578,8 @@ void VisionProcessor::reset()
     pending_high_resolution_acquisition_.reset();
     pending_high_resolution_acquisition_ms_ = 0;
     pending_high_resolution_acquisition_count_ = 0;
+    native_confirmation_retry_due_ = false;
+    native_stale_recovery_attempted_ = false;
     frame_sequence_ = 0;
 }
 

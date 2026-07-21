@@ -35,6 +35,9 @@ if [ -z "$version" ]; then
     exit 2
 fi
 
+echo "==> Running host regression tests"
+bash "$project_dir/tests/run_host_tests.sh"
+
 echo "==> MaixCDK: $MAIXCDK_PATH"
 python3 "$script_dir/patch_maixcdk.py" "$MAIXCDK_PATH"
 if [ "${CLEAN_BUILD:-1}" = "1" ]; then

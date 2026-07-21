@@ -14,12 +14,13 @@ constexpr int kLaserX = 160;
 constexpr int kLaserYAtMinimumDistance = 110;
 constexpr int kLaserYAtMaximumDistance = 130;
 
-constexpr int kPanMaximumRpm = 7;
-constexpr int kTiltMaximumRpm = 5;
+constexpr int kPanMaximumRpm = 15;
+constexpr int kTiltMaximumRpm = 12;
 constexpr int kPanDirectionSign = 1;
 constexpr int kTiltDirectionSign = 1;
-constexpr double kMotorSlewRpmPerSecond = 60.0;
+constexpr double kMotorSlewRpmPerSecond = 240.0;
 constexpr int kMotorReversalEntryRpm = 2;
+constexpr int kMinimumActiveRpm = 2;
 
 constexpr double kPanPdKp = 0.04;
 constexpr double kPanPdKd = 0.015;
@@ -28,16 +29,16 @@ constexpr double kTiltPdKd = 0.015;
 constexpr double kKalmanProcessNoise = 0.1;
 constexpr double kKalmanMeasurementNoise = 2.0;
 constexpr double kEmaAlpha = 0.7;
-constexpr double kEmaTimeConstantMs = 28.0;
-constexpr int kPredictionHorizonMs = 67;
-constexpr int kPredictionHoldMs = 120;
+constexpr double kEmaTimeConstantMs = 12.0;
+constexpr int kPredictionHorizonMs = 90;
+constexpr int kPredictionHoldMs = 160;
 constexpr int kControlResetLostMs = 500;
 constexpr double kReacquireCenterJumpRatio = 0.25;
 constexpr double kReacquireAreaRatioMinimum = 0.4;
 constexpr double kReacquireAreaRatioMaximum = 2.5;
 
-constexpr double kVelocityFeedForwardPan = 0.04;
-constexpr double kVelocityFeedForwardTilt = 0.04;
+constexpr double kVelocityFeedForwardPan = 0.08;
+constexpr double kVelocityFeedForwardTilt = 0.08;
 constexpr int kOvershootWindow = 10;
 constexpr int kOvershootReversals = 3;
 constexpr int kOscillationReversals = 6;
@@ -69,10 +70,10 @@ struct IntegerEntry {
 };
 
 constexpr std::array<GainEntry, 4> kGainTable{{
-    {120.0, 0.075, 0.0075},
-    {60.0, 0.055, 0.0125},
-    {20.0, 0.040, 0.0175},
-    {0.0, 0.020, 0.0225},
+    {120.0, 0.100, 0.0075},
+    {60.0, 0.085, 0.0125},
+    {20.0, 0.065, 0.0175},
+    {0.0, 0.040, 0.0225},
 }};
 
 constexpr std::array<ScaleEntry, 4> kDistanceGainTable{{
@@ -90,25 +91,25 @@ constexpr std::array<VelocityGainEntry, 4> kVelocityGainTable{{
 }};
 
 constexpr std::array<IntegerEntry, 3> kDeadzoneTable{{
-    {10.0, 8},
-    {3.0, 4},
-    {0.0, 2},
+    {10.0, 6},
+    {3.0, 3},
+    {0.0, 1},
 }};
 
 constexpr std::array<IntegerEntry, 5> kVelocityLimitTable{{
-    {120.0, 7},
-    {60.0, 6},
-    {30.0, 5},
-    {10.0, 3},
-    {0.0, 2},
+    {120.0, 15},
+    {60.0, 12},
+    {30.0, 9},
+    {10.0, 6},
+    {0.0, 3},
 }};
 
 constexpr std::array<ScaleEntry, 5> kDecelerationTable{{
     {0.5, 1.0},
-    {0.3, 0.8},
-    {0.15, 0.5},
-    {0.05, 0.3},
-    {0.0, 0.2},
+    {0.3, 0.9},
+    {0.15, 0.7},
+    {0.05, 0.5},
+    {0.0, 0.35},
 }};
 
 } // namespace rectcam::config

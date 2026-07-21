@@ -265,10 +265,26 @@ bool PerformanceProfiler::add(
     detect_ok_ += result.has_measurement ? 1U : 0U;
     valid_ += result.has_measurement ? 1U : 0U;
     roi_ += result.roi_attempted ? 1U : 0U;
+    roi_exact_used_ += result.roi_exact_used ? 1U : 0U;
     roi_fallback_attempted_ += result.roi_fallback_attempted ? 1U : 0U;
     roi_fallback_used_ += result.roi_fallback_used ? 1U : 0U;
     global_ += result.global_attempted ? 1U : 0U;
+    low_global_attempted_ += result.low_global_attempted ? 1U : 0U;
+    low_global_candidate_ += result.low_global_candidate ? 1U : 0U;
+    low_global_used_ += result.low_global_used ? 1U : 0U;
+    native_global_attempted_ += result.native_global_attempted ? 1U : 0U;
+    native_global_candidate_ += result.native_global_candidate ? 1U : 0U;
+    native_global_used_ += result.native_global_used ? 1U : 0U;
     recover_ += result.recovered ? 1U : 0U;
+    hold_ += result.status == VisualStatus::kHold ? 1U : 0U;
+    lost_ += result.status == VisualStatus::kLost ? 1U : 0U;
+    if (result.has_measurement) {
+        consecutive_misses_ = 0;
+    } else {
+        ++consecutive_misses_;
+        maximum_miss_streak_ = std::max(maximum_miss_streak_,
+                                        consecutive_misses_);
+    }
     display_submitted_ += display.submitted;
     display_shown_ += display.shown;
     display_dropped_ += display.dropped;
@@ -301,15 +317,19 @@ bool PerformanceProfiler::add(
            << " show=" << static_cast<double>(maximum_show_us_) / 1000.0
            << "; detect=" << frames_ << '/' << frames_
            << " detect_ok=" << detect_ok_ << '/' << frames_
-           << " track=0/" << frames_
-           << " predict=0/" << frames_
            << " valid=" << valid_ << '/' << frames_
-           << "; path ms detect=" << static_cast<double>(vision_us_) / divisor
-           << " track=0.00 predict=0.00"
+           << "; state hold=" << hold_
+           << " lost=" << lost_
+           << " miss_max=" << maximum_miss_streak_
            << "; roi=" << roi_
+           << " roi_ok=" << roi_exact_used_
            << " roi_fb=" << roi_fallback_used_ << '/'
            << roi_fallback_attempted_
            << " global=" << global_
+           << " low_g=" << low_global_used_ << '/'
+           << low_global_candidate_ << '/' << low_global_attempted_
+           << " native_g=" << native_global_used_ << '/'
+           << native_global_candidate_ << '/' << native_global_attempted_
            << " recover=" << recover_
            << " read_fail=" << read_failures_
            << " display=" << display_shown_ << '/' << display_submitted_
@@ -337,10 +357,20 @@ void PerformanceProfiler::reset()
     detect_ok_ = 0;
     valid_ = 0;
     roi_ = 0;
+    roi_exact_used_ = 0;
     roi_fallback_attempted_ = 0;
     roi_fallback_used_ = 0;
     global_ = 0;
+    low_global_attempted_ = 0;
+    low_global_candidate_ = 0;
+    low_global_used_ = 0;
+    native_global_attempted_ = 0;
+    native_global_candidate_ = 0;
+    native_global_used_ = 0;
     recover_ = 0;
+    hold_ = 0;
+    lost_ = 0;
+    maximum_miss_streak_ = consecutive_misses_;
     display_submitted_ = 0;
     display_shown_ = 0;
     display_dropped_ = 0;

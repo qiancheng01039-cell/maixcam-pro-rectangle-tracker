@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -117,6 +118,70 @@ cv::Mat make_capture_target_frame(int x,
     return frame;
 }
 
+cv::Mat make_native_distant_target_frame(
+    int x,
+    int y,
+    int width,
+    int height,
+    int border_value = 132,
+    bool broken_edges = false,
+    int noise_amplitude = 0,
+    std::uint64_t seed = 0xD157U)
+{
+    cv::Mat frame(rectcam::config::kImageHeight,
+                  rectcam::config::kImageWidth,
+                  CV_8UC1,
+                  cv::Scalar(72));
+    cv::rectangle(frame,
+                  cv::Point(x, y),
+                  cv::Point(x + width - 1, y + height - 1),
+                  cv::Scalar(border_value),
+                  1,
+                  cv::LINE_8);
+    if (broken_edges) {
+        const int center_x = x + width / 2;
+        const int center_y = y + height / 2;
+        cv::line(frame,
+                 cv::Point(center_x, y),
+                 cv::Point(center_x + 1, y),
+                 cv::Scalar(72),
+                 1,
+                 cv::LINE_8);
+        cv::line(frame,
+                 cv::Point(center_x, y + height - 1),
+                 cv::Point(center_x + 1, y + height - 1),
+                 cv::Scalar(72),
+                 1,
+                 cv::LINE_8);
+        cv::line(frame,
+                 cv::Point(x, center_y),
+                 cv::Point(x, center_y + 1),
+                 cv::Scalar(72),
+                 1,
+                 cv::LINE_8);
+        cv::line(frame,
+                 cv::Point(x + width - 1, center_y),
+                 cv::Point(x + width - 1, center_y + 1),
+                 cv::Scalar(72),
+                 1,
+                 cv::LINE_8);
+    }
+    cv::GaussianBlur(frame, frame, cv::Size(3, 3), 0.65, 0.65);
+    if (noise_amplitude > 0) {
+        cv::Mat signed_frame;
+        frame.convertTo(signed_frame, CV_16SC1);
+        cv::Mat noise(frame.size(), CV_16SC1);
+        cv::RNG random(seed);
+        random.fill(noise,
+                    cv::RNG::UNIFORM,
+                    -noise_amplitude,
+                    noise_amplitude + 1);
+        signed_frame += noise;
+        signed_frame.convertTo(frame, CV_8UC1);
+    }
+    return frame;
+}
+
 void test_tone_lut()
 {
     const rectcam::ToneLut lut = rectcam::make_tone_lut();
@@ -199,7 +264,7 @@ void test_roi_and_temporal_hold()
 {
     const auto roi = rectcam::predict_rectangle_roi(
         make_rectangle(40, 20, 20, 10));
-    check(roi.has_value() && *roi == cv::Rect(28, 8, 44, 34),
+    check(roi.has_value() && *roi == cv::Rect(24, 4, 52, 42),
           "predicted ROI uses floor/ceil expansion and minimum margins");
 
     rectcam::TemporalRectangleHold hold(120);
@@ -309,26 +374,30 @@ void test_vision_processor_hold_lost_and_lock_clear()
         rectcam::config::kDetectionWidth,
         CV_8UC1);
 
-    for (int index = 1; index <= 6; ++index) {
+    const int hold_frames = rectcam::config::kVisionHoldMs / 20;
+    for (int index = 1; index <= hold_frames; ++index) {
         const rectcam::VisionResult held =
             processor.process(blank, 3020 + index * 20);
         check(held.status == rectcam::VisualStatus::kHold &&
                   !held.has_measurement && held.has_display,
-              "processor misses through 120 ms remain HOLD (miss " +
+              "processor misses through the configured hold remain HOLD (miss " +
                   std::to_string(index) + ")");
         check(processor.last_detection_rectangle().has_value(),
               "the detector lock remains available during HOLD (miss " +
                   std::to_string(index) + ")");
     }
 
-    const rectcam::VisionResult lost = processor.process(blank, 3160);
+    const std::uint64_t lost_time =
+        3020 + static_cast<std::uint64_t>(rectcam::config::kVisionHoldMs + 20);
+    const rectcam::VisionResult lost = processor.process(blank, lost_time);
     check(lost.status == rectcam::VisualStatus::kLost &&
               !lost.has_measurement && !lost.has_display,
-          "a processor miss after 120 ms enters LOST");
+          "a processor miss after the configured hold enters LOST");
     check(!processor.last_detection_rectangle().has_value(),
           "entering LOST clears the ROI lock state");
 
-    const rectcam::VisionResult searching = processor.process(blank, 3180);
+    const rectcam::VisionResult searching = processor.process(blank,
+                                                               lost_time + 20);
     check(!searching.roi_attempted && searching.global_attempted,
           "the frame after LOST returns to full-frame search");
 }
@@ -641,7 +710,6 @@ void test_high_resolution_roi_and_anchor_reacquire()
                                 rectcam::config::kImageWidth,
                                 CV_8UC1,
                                 cv::Scalar(72));
-
     rectcam::VisionProcessor processor;
     check(!processor.process(initial_low, initial_capture, 7000)
                .has_measurement &&
@@ -658,20 +726,24 @@ void test_high_resolution_roi_and_anchor_reacquire()
               tracked.status == rectcam::VisualStatus::kOk,
           "native ROI keeps a target when the same low-resolution frame is blank");
 
-    for (std::uint64_t now_ms = 7060; now_ms <= 7160; now_ms += 20) {
+    for (std::uint64_t held_ms = 20;
+         held_ms <= static_cast<std::uint64_t>(rectcam::config::kVisionHoldMs);
+         held_ms += 20) {
         const rectcam::VisionResult held =
-            processor.process(blank_low, blank_capture, now_ms);
+            processor.process(blank_low, blank_capture, 7040 + held_ms);
         check(held.status == rectcam::VisualStatus::kHold,
-              "native-path miss remains HOLD through the 120 ms control window");
+              "native-path miss remains HOLD through the configured window");
     }
+    const std::uint64_t lost_time =
+        7040 + static_cast<std::uint64_t>(rectcam::config::kVisionHoldMs + 20);
     const rectcam::VisionResult lost =
-        processor.process(blank_low, blank_capture, 7180);
+        processor.process(blank_low, blank_capture, lost_time);
     check(lost.status == rectcam::VisualStatus::kLost &&
               processor.last_detection_rectangle().has_value(),
           "LOST stops output but retains the visual reacquisition anchor");
 
     const rectcam::VisionResult reacquired =
-        processor.process(blank_low, shifted_capture, 7200);
+        processor.process(blank_low, shifted_capture, lost_time + 20);
     check(reacquired.has_measurement &&
               reacquired.status == rectcam::VisualStatus::kOk,
           "native ROI reacquires from the retained anchor after control is LOST");
@@ -719,25 +791,479 @@ void test_periodic_high_resolution_global_recovery()
         processor.process(downsampled, capture, 9000);
     check(first.global_attempted && !first.has_measurement,
           "the first native global candidate waits for confirmation");
-    for (int frame = 1;
-         frame < rectcam::config::kHighResolutionRecoveryEveryFrames;
-         ++frame) {
-        const rectcam::VisionResult pending = processor.process(
-            downsampled,
-            capture,
-            9000 + static_cast<std::uint64_t>(frame * 20));
-        check(!pending.has_measurement,
-              "low-resolution misses cannot prematurely confirm native recovery");
-    }
     const rectcam::VisionResult confirmed = processor.process(
         downsampled,
         capture,
-        9000 + static_cast<std::uint64_t>(
-                   rectcam::config::kHighResolutionRecoveryEveryFrames * 20));
+        9020);
     check(confirmed.global_attempted && confirmed.recovered &&
               confirmed.has_measurement &&
               confirmed.status == rectcam::VisualStatus::kOk,
-          "two independent native global samples recover a low-resolution miss");
+          "the next-frame native confirmation recovers a low-resolution miss");
+}
+
+void test_native_small_target_recovery_and_scheduler()
+{
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat native_target = make_native_distant_target_frame(
+        134, 86, 12, 7, 132, true, 3, 0x9012U);
+    rectcam::VisionProcessor processor;
+    const rectcam::VisionResult first =
+        processor.process(blank_low, native_target, 11000);
+    check(first.native_global_attempted && first.native_global_candidate &&
+              !first.has_measurement,
+          "the first native 12x7 candidate waits for confirmation");
+    const rectcam::VisionResult confirmed = processor.process(
+        blank_low,
+        native_target,
+        11020);
+    check(confirmed.native_global_attempted &&
+              confirmed.native_global_candidate &&
+              confirmed.native_global_used && confirmed.recovered &&
+              confirmed.has_measurement,
+          "two native samples acquire a 12x7 target invisible to low global");
+
+    rectcam::VisionProcessor starvation;
+    const cv::Mat intermittent_low = make_distant_target_frame(
+        28, 24, 8, 5, 252);
+    const rectcam::VisionResult starvation_first =
+        starvation.process(intermittent_low, native_target, 12000);
+    check(starvation_first.low_global_candidate &&
+              starvation_first.native_global_candidate &&
+              !starvation_first.has_measurement,
+          "both low and native candidates can remain independently pending");
+    const cv::Mat shifted_low_candidate = make_distant_target_frame(
+        118, 24, 8, 5, 252);
+    const rectcam::VisionResult starvation_recovered = starvation.process(
+        shifted_low_candidate,
+        native_target,
+        12020);
+    check(starvation_recovered.low_global_candidate &&
+              starvation_recovered.native_global_attempted &&
+              starvation_recovered.native_global_used &&
+              starvation_recovered.has_measurement,
+          "a non-confirming low candidate cannot starve native confirmation");
+
+    int confirmed_weak_pairs = 0;
+    for (int sample = 0; sample < 64; ++sample) {
+        const int x = 132 + sample % 4;
+        const int y = 84 + (sample / 4) % 4;
+        const cv::Mat first_sample = make_native_distant_target_frame(
+            x,
+            y,
+            12,
+            7,
+            132,
+            true,
+            4,
+            0xD000U + static_cast<std::uint64_t>(sample * 2));
+        const cv::Mat second_sample = make_native_distant_target_frame(
+            x,
+            y,
+            12,
+            7,
+            132,
+            true,
+            4,
+            0xD001U + static_cast<std::uint64_t>(sample * 2));
+        rectcam::VisionProcessor weak_pair;
+        (void)weak_pair.process(blank_low, first_sample, 12100);
+        const rectcam::VisionResult pair_result =
+            weak_pair.process(blank_low, second_sample, 12120);
+        confirmed_weak_pairs += pair_result.has_measurement ? 1 : 0;
+    }
+    check(confirmed_weak_pairs >= 32,
+          "native recovery confirms at least half of noisy 12x7 frame pairs "
+          "(confirmed=" + std::to_string(confirmed_weak_pairs) + ")");
+}
+
+void test_native_retry_is_bounded_and_yields_to_low_global()
+{
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat candidate_a = make_native_distant_target_frame(
+        48, 70, 12, 7, 180, false, 0);
+    const cv::Mat candidate_b = make_native_distant_target_frame(
+        220, 70, 12, 7, 180, false, 0);
+    rectcam::VisionProcessor alternating;
+    int native_attempts = 0;
+    for (int frame = 0; frame < 20; ++frame) {
+        const rectcam::VisionResult result = alternating.process(
+            blank_low,
+            frame % 2 == 0 ? candidate_a : candidate_b,
+            12500 + static_cast<std::uint64_t>(frame * 20));
+        native_attempts += result.native_global_attempted ? 1 : 0;
+        check(!result.has_measurement,
+              "alternating unrelated native candidates cannot confirm");
+    }
+    check(native_attempts == 6,
+          "native confirmation adds only one retry after each 8-frame search");
+
+    const cv::Mat initial_low = make_distant_target_frame(
+        30, 30, 10, 6, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        60, 60, 20, 12);
+    const cv::Mat blank_capture(rectcam::config::kImageHeight,
+                                rectcam::config::kImageWidth,
+                                CV_8UC1,
+                                cv::Scalar(72));
+    const cv::Mat stale_candidate_a = make_native_distant_target_frame(
+        180, 70, 12, 7, 180, false, 0);
+    const cv::Mat stale_candidate_b = make_native_distant_target_frame(
+        260, 70, 12, 7, 180, false, 0);
+    rectcam::VisionProcessor stale;
+    check(!stale.process(initial_low, initial_capture, 16000).has_measurement &&
+              stale.process(initial_low, initial_capture, 16020)
+                  .has_measurement,
+          "native retry fallback test acquires its initial target");
+    for (int frame = 2;
+         frame < rectcam::config::kHighResolutionRecoveryEveryFrames;
+         ++frame) {
+        (void)stale.process(
+            blank_low,
+            blank_capture,
+            16000 + static_cast<std::uint64_t>(frame * 20));
+    }
+    const rectcam::VisionResult first_native = stale.process(
+        blank_low,
+        stale_candidate_a,
+        16000 + static_cast<std::uint64_t>(
+                    rectcam::config::kHighResolutionRecoveryEveryFrames * 20));
+    check(first_native.native_global_candidate &&
+              !first_native.has_measurement,
+          "a stale-lock native distractor starts only a pending confirmation");
+    const rectcam::VisionResult low_recovered = stale.process(
+        initial_low,
+        stale_candidate_b,
+        16020 + static_cast<std::uint64_t>(
+                    rectcam::config::kHighResolutionRecoveryEveryFrames * 20));
+    check(low_recovered.native_global_attempted &&
+              low_recovered.low_global_attempted &&
+              low_recovered.low_global_used &&
+              low_recovered.has_measurement,
+          "a failed native retry yields to associated low-resolution recovery");
+}
+
+void test_stale_anchor_native_recovery()
+{
+    const cv::Mat initial_low = make_distant_target_frame(
+        30, 30, 10, 6, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        60, 60, 20, 12);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat blank_capture(rectcam::config::kImageHeight,
+                                rectcam::config::kImageWidth,
+                                CV_8UC1,
+                                cv::Scalar(72));
+    rectcam::VisionProcessor processor;
+    check(!processor.process(initial_low, initial_capture, 13000)
+               .has_measurement &&
+              processor.process(initial_low, initial_capture, 13020)
+                  .has_measurement,
+          "stale-anchor recovery test acquires its initial target");
+    for (int frame = 2;
+         frame < rectcam::config::kHighResolutionRecoveryEveryFrames;
+         ++frame) {
+        (void)processor.process(
+            blank_low,
+            blank_capture,
+            13000 + static_cast<std::uint64_t>(frame * 20));
+    }
+    cv::Mat moved_capture = make_native_distant_target_frame(
+        106, 62, 12, 7, 180, false, 0);
+    cv::rectangle(moved_capture,
+                  cv::Point(220, 50),
+                  cv::Point(239, 61),
+                  cv::Scalar(180),
+                  1,
+                  cv::LINE_8);
+    const rectcam::VisionResult pending = processor.process(
+        blank_low,
+        moved_capture,
+        13000 + static_cast<std::uint64_t>(
+                    rectcam::config::kHighResolutionRecoveryEveryFrames * 20));
+    check(pending.native_global_attempted &&
+              pending.native_global_candidate &&
+              !pending.native_global_used && !pending.has_measurement,
+          "a stale-anchor native candidate cannot take over in one frame");
+    const rectcam::VisionResult recovered = processor.process(
+        blank_low,
+        moved_capture,
+        13020 + static_cast<std::uint64_t>(
+                    rectcam::config::kHighResolutionRecoveryEveryFrames * 20));
+    check(recovered.native_global_attempted &&
+              !recovered.low_global_attempted &&
+              recovered.native_global_used && recovered.recovered &&
+              recovered.has_measurement &&
+              recovered.status == rectcam::VisualStatus::kOk,
+          "a stale anchor uses native full recovery instead of stacking low global");
+    if (recovered.has_measurement) {
+        const rectcam::Observation recovered_observation =
+            rectcam::rectangle_observation(recovered.measurement);
+        check(recovered_observation.valid &&
+                  recovered_observation.center.x < 160.0,
+              "native association selects the nearby target over a larger distractor");
+    }
+}
+
+void test_stale_native_recovery_deadline_is_phase_independent()
+{
+    const cv::Mat initial_low = make_distant_target_frame(
+        30, 30, 10, 6, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        60, 60, 20, 12);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat blank_capture(rectcam::config::kImageHeight,
+                                rectcam::config::kImageWidth,
+                                CV_8UC1,
+                                cv::Scalar(72));
+    const cv::Mat moved_capture = make_native_distant_target_frame(
+        106, 62, 12, 7, 180, false, 0);
+
+    rectcam::VisionProcessor processor;
+    check(!processor.process(initial_low, initial_capture, 23000)
+               .has_measurement &&
+              processor.process(initial_low, initial_capture, 23020)
+                  .has_measurement,
+          "phase-independent recovery test acquires its initial target");
+    check(processor.process(initial_low, initial_capture, 23040)
+              .has_measurement &&
+              processor.process(initial_low, initial_capture, 23060)
+                  .has_measurement,
+          "two refreshes place the last lock between periodic recovery frames");
+    for (std::uint64_t now_ms = 23080; now_ms <= 23160; now_ms += 20) {
+        (void)processor.process(blank_low, blank_capture, now_ms);
+    }
+
+    const rectcam::VisionResult pending = processor.process(
+        blank_low, moved_capture, 23180);
+    check(pending.native_global_attempted &&
+              pending.native_global_candidate &&
+              !pending.has_measurement &&
+              pending.status == rectcam::VisualStatus::kHold,
+          "the 120 ms stale deadline starts native recovery off-cycle");
+    const rectcam::VisionResult recovered = processor.process(
+        blank_low, moved_capture, 23200);
+    check(recovered.native_global_attempted &&
+              recovered.native_global_used &&
+              recovered.has_measurement &&
+              recovered.status == rectcam::VisualStatus::kOk,
+          "off-cycle native confirmation completes before the 160 ms hold");
+}
+
+void test_native_miss_yields_to_low_global_same_frame()
+{
+    const cv::Mat initial_low = make_distant_target_frame(
+        30, 30, 10, 6, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        60, 60, 20, 12);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat blank_capture(rectcam::config::kImageHeight,
+                                rectcam::config::kImageWidth,
+                                CV_8UC1,
+                                cv::Scalar(72));
+
+    rectcam::VisionProcessor processor;
+    check(!processor.process(initial_low, initial_capture, 24000)
+               .has_measurement &&
+              processor.process(initial_low, initial_capture, 24020)
+                  .has_measurement,
+          "same-frame fallback test acquires its initial target");
+    for (std::uint64_t now_ms = 24040; now_ms <= 24140; now_ms += 20) {
+        (void)processor.process(blank_low, blank_capture, now_ms);
+    }
+
+    const rectcam::VisionResult recovered = processor.process(
+        initial_low, blank_capture, 24160);
+    check(recovered.native_global_attempted &&
+              !recovered.native_global_candidate &&
+              recovered.low_global_attempted &&
+              recovered.low_global_used &&
+              recovered.has_measurement,
+          "a native miss yields to an associated low candidate in the same frame");
+}
+
+void test_anchor_expiry_clears_native_confirmation()
+{
+    const cv::Mat initial_low = make_distant_target_frame(
+        30, 30, 10, 6, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        60, 60, 20, 12);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    const cv::Mat blank_capture(rectcam::config::kImageHeight,
+                                rectcam::config::kImageWidth,
+                                CV_8UC1,
+                                cv::Scalar(72));
+    const cv::Mat moved_low = make_distant_target_frame(
+        53, 31, 8, 5, 252);
+    const cv::Mat moved_capture = make_native_distant_target_frame(
+        106, 62, 12, 7, 180, false, 0);
+
+    rectcam::VisionProcessor processor;
+    check(!processor.process(initial_low, initial_capture, 25000)
+               .has_measurement &&
+              processor.process(initial_low, initial_capture, 25020)
+                  .has_measurement,
+          "native-expiry test acquires its initial target");
+    for (std::uint64_t now_ms = 25040; now_ms <= 25140; now_ms += 20) {
+        (void)processor.process(blank_low, blank_capture, now_ms);
+    }
+    const rectcam::VisionResult pending = processor.process(
+        blank_low, moved_capture, 25500);
+    check(pending.native_global_attempted &&
+              pending.native_global_candidate &&
+              !pending.has_measurement,
+          "a native candidate can be pending just before anchor expiry");
+
+    const rectcam::VisionResult expired = processor.process(
+        moved_low, moved_capture, 25521);
+    check(!expired.has_measurement &&
+              !expired.native_global_attempted &&
+              !expired.native_global_used &&
+              !processor.last_detection_rectangle().has_value(),
+          "anchor expiry discards native pending state before reacquisition");
+    const rectcam::VisionResult reacquired = processor.process(
+        moved_low, moved_capture, 25541);
+    check(reacquired.has_measurement &&
+              reacquired.status == rectcam::VisualStatus::kOk,
+          "an expired native pending target requires two fresh low samples");
+}
+
+void test_native_recovery_rejects_round_distractor()
+{
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    cv::Mat circle(rectcam::config::kImageHeight,
+                   rectcam::config::kImageWidth,
+                   CV_8UC1,
+                   cv::Scalar(72));
+    cv::circle(circle,
+               cv::Point(140, 90),
+               6,
+               cv::Scalar(150),
+               1,
+               cv::LINE_8);
+    cv::GaussianBlur(circle, circle, cv::Size(3, 3), 0.65, 0.65);
+    rectcam::VisionProcessor processor;
+    for (int frame = 0;
+         frame <= rectcam::config::kHighResolutionRecoveryEveryFrames * 2;
+         ++frame) {
+        const rectcam::VisionResult result = processor.process(
+            blank_low,
+            circle,
+            14000 + static_cast<std::uint64_t>(frame * 20));
+        check(!result.has_measurement,
+              "native small-target recovery rejects a round distractor");
+    }
+
+    const std::array<cv::Size, 6> ellipse_axes{{
+        cv::Size(4, 3),
+        cv::Size(5, 3),
+        cv::Size(6, 3),
+        cv::Size(6, 4),
+        cv::Size(8, 4),
+        cv::Size(10, 5),
+    }};
+    for (std::size_t index = 0; index < ellipse_axes.size(); ++index) {
+        cv::Mat ellipse(rectcam::config::kImageHeight,
+                        rectcam::config::kImageWidth,
+                        CV_8UC1,
+                        cv::Scalar(72));
+        cv::ellipse(ellipse,
+                    cv::Point(140, 90),
+                    ellipse_axes[index],
+                    0.0,
+                    0.0,
+                    360.0,
+                    cv::Scalar(150),
+                    1,
+                    cv::LINE_8);
+        cv::GaussianBlur(ellipse, ellipse, cv::Size(3, 3), 0.65, 0.65);
+        rectcam::VisionProcessor ellipse_processor;
+        const std::uint64_t start =
+            14500 + static_cast<std::uint64_t>(index * 100);
+        const rectcam::VisionResult first = ellipse_processor.process(
+            blank_low, ellipse, start);
+        const rectcam::VisionResult second = ellipse_processor.process(
+            blank_low, ellipse, start + 20);
+        check(!first.has_measurement && !second.has_measurement,
+              "native recovery rejects pixelated small ellipse sample " +
+                  std::to_string(index));
+    }
+}
+
+void test_long_weak_native_roi_sequence()
+{
+    const cv::Mat initial_low = make_distant_target_frame(
+        60, 38, 8, 5, 252);
+    const cv::Mat initial_capture = make_capture_target_frame(
+        120, 76, 16, 10);
+    const cv::Mat blank_low(rectcam::config::kDetectionHeight,
+                            rectcam::config::kDetectionWidth,
+                            CV_8UC1,
+                            cv::Scalar(72));
+    rectcam::VisionProcessor processor;
+    check(!processor.process(initial_low, initial_capture, 15000)
+               .has_measurement &&
+              processor.process(initial_low, initial_capture, 15020)
+                  .has_measurement,
+          "long weak sequence acquires its initial target");
+
+    int valid_frames = 0;
+    int current_miss_streak = 0;
+    int maximum_miss_streak = 0;
+    int fallback_frames = 0;
+    for (int frame = 0; frame < 200; ++frame) {
+        const int phase = frame % 12;
+        const int x_offset = phase <= 6 ? phase / 2 : (12 - phase) / 2;
+        const int y_offset = (frame / 7) % 3 - 1;
+        const cv::Mat weak_capture = make_native_distant_target_frame(
+            120 + x_offset,
+            76 + y_offset,
+            16,
+            10,
+            132,
+            true,
+            3,
+            0xC000U + static_cast<std::uint64_t>(frame));
+        const rectcam::VisionResult result = processor.process(
+            blank_low,
+            weak_capture,
+            15040 + static_cast<std::uint64_t>(frame * 20));
+        fallback_frames += result.roi_fallback_used ? 1 : 0;
+        if (result.has_measurement) {
+            ++valid_frames;
+            current_miss_streak = 0;
+        } else {
+            ++current_miss_streak;
+            maximum_miss_streak = std::max(maximum_miss_streak,
+                                           current_miss_streak);
+        }
+    }
+    check(valid_frames >= 180,
+          "weak native ROI sequence retains at least 90 percent measurements");
+    check(maximum_miss_streak <= 6,
+          "weak native ROI sequence never misses longer than the control hold");
+    check(fallback_frames > 0,
+          "weak native ROI sequence exercises the relaxed fallback path");
 }
 
 void test_high_resolution_provisional_acquisition()
@@ -871,6 +1397,14 @@ int main()
     test_distant_target_motion_and_distractors();
     test_high_resolution_roi_and_anchor_reacquire();
     test_periodic_high_resolution_global_recovery();
+    test_native_small_target_recovery_and_scheduler();
+    test_native_retry_is_bounded_and_yields_to_low_global();
+    test_stale_anchor_native_recovery();
+    test_stale_native_recovery_deadline_is_phase_independent();
+    test_native_miss_yields_to_low_global_same_frame();
+    test_anchor_expiry_clears_native_confirmation();
+    test_native_recovery_rejects_round_distractor();
+    test_long_weak_native_roi_sequence();
     test_high_resolution_provisional_acquisition();
     test_overlay_colors();
     if (failures != 0) {

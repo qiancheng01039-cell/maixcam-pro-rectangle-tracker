@@ -2,6 +2,7 @@
 
 The hardware-tested baseline is commit `65329a2`, tagged
 `v1.2.0-hardware-baseline`. Never rewrite or move this tag.
+The current rollback candidate is commit `dce2c7b`, tagged `v1.3.0-rc1`.
 
 ## Work ownership
 
@@ -10,6 +11,7 @@ The hardware-tested baseline is commit `65329a2`, tagged
 | Vision and long-range detection | `vision/long-range-v13` | `main/include/vision_config.hpp`, `main/include/vision.hpp`, `main/src/vision.cpp`, `tests/vision_host_test.cpp` |
 | Gimbal tuning and control | `gimbal/tuning-v13` | `main/include/control_config.hpp`, `main/include/control.hpp`, `main/src/control.cpp`, `tests/control_host_test.cpp` |
 | Integration and hardware interfaces | `integration/v1.3` | `main/src/main.cpp`, `main/include/runtime.hpp`, `main/src/runtime.cpp`, `main/include/platform_config.hpp`, `main/include/config.hpp`, build/package scripts |
+| Final v1.4 stabilization | `vision/final-stability-v14` | integrated vision, telemetry, and user-approved gimbal tuning |
 
 Do not edit another owner's files without agreeing on the change first. Keep
 each commit limited to one area. Do not exchange whole source directories;
@@ -43,17 +45,17 @@ uses the same commands in `maixcam_pro_rectangle_cpp_gimbal`, which must show
 `gimbal/tuning-v13`. Do not develop directly in
 `maixcam_pro_rectangle_cpp`, because that directory is the integration branch.
 
-The repository currently has no remote. Commit hashes are shareable between
-these local worktrees, but not with another computer until a private Git remote
-is configured. For offline transfer, the integrator can create a `git bundle`
-or `git format-patch`; never copy a partially modified worktree as the handoff.
+The private remote is
+`https://github.com/qiancheng01039-cell/maixcam-pro-rectangle-tracker.git`.
+Exchange commit hashes or branches; never copy a partially modified worktree
+as the handoff.
 
 ## Device deployment
 
 Keep the known-good program at:
 
 ```text
-/root/rectangle_tracker_cpp_v120_release/rectangle_tracker_cpp
+/root/rectangle_tracker_cpp_v130_rc1/rectangle_tracker_cpp
 ```
 
 Upload development builds under different directories and filenames. Only one
@@ -63,7 +65,7 @@ scheduled, not concurrent.
 ## Integration gate
 
 1. Commit and test work on the owning branch.
-2. Merge the vision and gimbal branches into `integration/v1.3`.
+2. Merge reviewed work into the next integration branch.
 3. Run both host regression suites.
 4. Build the MaixCAM Pro Release package.
 5. Test detection, UART fail-safe behavior, and gimbal movement on hardware.

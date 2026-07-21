@@ -36,9 +36,16 @@ struct VisionResult {
     Rectangle display{};
     VisualStatus status = VisualStatus::kLost;
     bool roi_attempted = false;
+    bool roi_exact_used = false;
     bool roi_fallback_attempted = false;
     bool roi_fallback_used = false;
     bool global_attempted = false;
+    bool low_global_attempted = false;
+    bool low_global_candidate = false;
+    bool low_global_used = false;
+    bool native_global_attempted = false;
+    bool native_global_candidate = false;
+    bool native_global_used = false;
     bool recovered = false;
 };
 

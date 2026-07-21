@@ -1,7 +1,7 @@
 id: rectangle_tracker_cpp
 name: Rectangle Tracker C++
 name[zh]: 矩形远距跟踪
-version: 1.3.0
+version: 1.4.0
 author: Qiancheng
 desc: MaixCAM Pro long-range rectangle tracking and gimbal control
 desc[zh]: MaixCAM Pro 远距离矩形跟踪与云台控制

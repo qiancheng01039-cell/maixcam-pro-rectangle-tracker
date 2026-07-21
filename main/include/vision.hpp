@@ -177,7 +177,8 @@ private:
                                             const cv::Rect &roi);
     std::vector<Rectangle> detect_roi_fallback(const cv::Mat &detection_gray,
                                                const cv::Rect &roi);
-    std::vector<Rectangle> detect_capture_full(const cv::Mat &capture_gray);
+    std::vector<Rectangle> detect_capture_full_fallback(
+        const cv::Mat &capture_gray);
     std::vector<Rectangle> detect_capture_roi_exact(
         const cv::Mat &capture_gray,
         const cv::Rect &roi);
@@ -215,6 +216,8 @@ private:
     std::optional<Rectangle> pending_high_resolution_acquisition_{};
     std::uint64_t pending_high_resolution_acquisition_ms_ = 0;
     int pending_high_resolution_acquisition_count_ = 0;
+    bool native_confirmation_retry_due_ = false;
+    bool native_stale_recovery_attempted_ = false;
     std::optional<Rectangle> last_lock_rectangle_{};
     std::optional<cv::Point2d> last_measured_center_{};
     std::uint64_t last_lock_ms_ = 0;

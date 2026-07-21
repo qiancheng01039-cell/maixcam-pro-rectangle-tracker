@@ -170,6 +170,7 @@ struct PdResult {
     double output = 0.0;
     int velocity_limit = 2;
     double deceleration_scale = 1.0;
+    bool active = false;
 };
 
 class AdaptivePd {
@@ -216,13 +217,14 @@ public:
         const double feed_forward = target_speed >= 1.5
             ? target_velocity * feed_forward_gain
             : 0.0;
-        if (std::abs(error) < current_deadzone_) {
+        if (std::abs(error) <= current_deadzone_) {
             previous_error_ = 0.0;
             have_previous_ = false;
             return {
                 feed_forward,
                 current_velocity_limit_,
                 current_deceleration_scale_,
+                false,
             };
         }
 
@@ -279,6 +281,7 @@ public:
             std::clamp(output, -limit, limit),
             current_velocity_limit_,
             current_deceleration_scale_,
+            true,
         };
     }
 
@@ -1100,17 +1103,32 @@ struct GimbalController::Impl {
         double pd_output,
         int velocity_limit,
         double deceleration_scale,
+        bool active,
         std::optional<int> previous,
         int axis_limit,
         int direction_sign,
         double dt) const
     {
-        const double magnitude = std::min({
+        const double maximum_magnitude = std::min(
+            static_cast<double>(velocity_limit),
+            static_cast<double>(axis_limit));
+        double magnitude = std::min(
             std::abs(pd_output) * deceleration_scale,
+            maximum_magnitude);
+        if (active &&
+            std::abs(pd_output) > std::numeric_limits<double>::epsilon() &&
+            maximum_magnitude > 0.0) {
+            magnitude = std::max(
+                magnitude,
+                std::min(maximum_magnitude,
+                         static_cast<double>(config::kMinimumActiveRpm)));
+        }
+        const double bounded_magnitude = std::min({
+            magnitude,
             static_cast<double>(velocity_limit),
             static_cast<double>(axis_limit),
         });
-        int desired = GimbalController::bankers_round(magnitude);
+        int desired = GimbalController::bankers_round(bounded_magnitude);
         desired = std::clamp(desired, 0, axis_limit);
         if (pd_output < 0.0) {
             desired = -desired;
@@ -1156,6 +1174,7 @@ struct GimbalController::Impl {
             pan.output,
             pan.velocity_limit,
             pan.deceleration_scale,
+            pan.active,
             last_yaw_rpm,
             config::kPanMaximumRpm,
             config::kPanDirectionSign,
@@ -1164,6 +1183,7 @@ struct GimbalController::Impl {
             tilt.output,
             tilt.velocity_limit,
             tilt.deceleration_scale,
+            tilt.active,
             last_pitch_rpm,
             config::kTiltMaximumRpm,
             config::kTiltDirectionSign,
@@ -1341,7 +1361,16 @@ int GimbalController::slew_signed_rpm(
     } else if (difference < -maximum_change) {
         desired = previous_value - maximum_change;
     }
-    return std::clamp(desired, -axis_limit, axis_limit);
+    desired = std::clamp(desired, -axis_limit, axis_limit);
+    if (desired != 0) {
+        const int minimum_active = std::min(
+            axis_limit,
+            std::max(1, config::kMinimumActiveRpm));
+        if (std::abs(desired) < minimum_active) {
+            desired = desired < 0 ? -minimum_active : minimum_active;
+        }
+    }
+    return desired;
 }
 
 void GimbalController::update(

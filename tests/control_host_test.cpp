@@ -133,15 +133,74 @@ void test_bankers_rounding_and_slew()
               std::numeric_limits<double>::infinity()) == 0,
           "non-finite control values fail closed to zero");
 
-    const int reversal = Controller::slew_signed_rpm(-7, 3, 7, 0.1);
+    const int reversal = Controller::slew_signed_rpm(-15, 3, 15, 0.1);
     const int entered_negative =
-        Controller::slew_signed_rpm(-7, reversal, 7, 0.1);
+        Controller::slew_signed_rpm(-15, reversal, 15, 0.1);
     check(reversal == 0,
           "a requested direction reversal first decelerates to zero");
     check(entered_negative == -2,
           "the opposite direction starts only after the zero command");
-    check(Controller::slew_signed_rpm(20, std::nullopt, 7, 0.1) == 2,
-          "first motion is limited by reversal-entry RPM and axis limit");
+    check(Controller::slew_signed_rpm(20, std::nullopt, 15, 0.1) == 2,
+           "first motion is limited by reversal-entry RPM and axis limit");
+    check(Controller::slew_signed_rpm(15, 2, 15, 0.02) == 7,
+          "240 RPM/s slew permits a five-RPM step at a 20 ms frame interval");
+    check(Controller::slew_signed_rpm(-15, 3, 15, 0.01) == 2,
+          "short-interval reversal deceleration never emits a 1 RPM command");
+    check(Controller::slew_signed_rpm(1, std::nullopt, 15, 0.02) == 2,
+          "every non-zero motor command is raised to the 2 RPM floor");
+}
+
+void test_final_control_tuning_and_prediction_hold()
+{
+    check(rectcam::config::kPanMaximumRpm == 15 &&
+              rectcam::config::kTiltMaximumRpm == 12,
+          "final yaw and pitch limits are 15 and 12 RPM");
+    check(near(rectcam::config::kMotorSlewRpmPerSecond, 240.0) &&
+              rectcam::config::kMinimumActiveRpm == 2,
+          "final slew and minimum active command match the requested tuning");
+    check(near(rectcam::config::kEmaTimeConstantMs, 12.0) &&
+              rectcam::config::kPredictionHorizonMs == 90 &&
+              rectcam::config::kPredictionHoldMs == 160,
+          "filter, prediction horizon, and short-loss hold use final values");
+    check(near(rectcam::config::kVelocityFeedForwardPan, 0.08) &&
+              near(rectcam::config::kVelocityFeedForwardTilt, 0.08),
+          "motion feed-forward is doubled on both axes");
+    check(rectcam::config::kDeadzoneTable[0].value == 6 &&
+              rectcam::config::kDeadzoneTable[1].value == 3 &&
+              rectcam::config::kDeadzoneTable[2].value == 1,
+          "dynamic deadzones are reduced for fast, medium, and slow targets");
+    check(rectcam::config::kVelocityLimitTable[0].value == 15 &&
+              rectcam::config::kVelocityLimitTable[1].value == 12 &&
+              rectcam::config::kVelocityLimitTable[2].value == 9 &&
+              rectcam::config::kVelocityLimitTable[3].value == 6 &&
+              rectcam::config::kVelocityLimitTable[4].value == 3,
+          "error-dependent velocity limits expose the higher axis speeds");
+
+    FrameRecorder recorder;
+    const auto channel = make_channel(recorder);
+    rectcam::GimbalController controller(channel, 320, 192);
+    controller.arm();
+
+    rectcam::Observation small_error;
+    small_error.valid = true;
+    small_error.center = cv::Point2d(162.0, 96.0);
+    small_error.polygon_area = 2400.0;
+    controller.update(small_error, rectcam::VisualStatus::kOk, 1000);
+    const rectcam::ControlSnapshot started = controller.snapshot();
+    check(started.state == rectcam::ControlState::kTrack &&
+              started.yaw_rpm == 2 && started.pitch_rpm == 0,
+          "an error just outside the stationary deadzone starts at 2 RPM");
+
+    const rectcam::Observation missing;
+    controller.update(missing, rectcam::VisualStatus::kHold, 1160);
+    check(controller.snapshot().state == rectcam::ControlState::kPredict,
+          "a 160 ms measurement gap continues predictive following");
+    controller.update(missing, rectcam::VisualStatus::kHold, 1161);
+    const rectcam::ControlSnapshot stopped = controller.snapshot();
+    check(stopped.state == rectcam::ControlState::kStop &&
+              stopped.yaw_rpm == 0 && stopped.pitch_rpm == 0,
+          "a measurement gap beyond 160 ms stops both axes");
+    check(controller.close(), "final tuning controller closes safely");
 }
 
 void test_mapping_distance_and_laser()
@@ -327,6 +386,7 @@ int main()
 {
     test_protocol_golden_frames();
     test_bankers_rounding_and_slew();
+    test_final_control_tuning_and_prediction_hold();
     test_mapping_distance_and_laser();
     test_initial_safe_state();
     test_source_watchdogs();
