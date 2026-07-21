@@ -1,4 +1,4 @@
-# MaixCAM Pro 远距离矩形跟踪 v1.2.0
+# MaixCAM Pro 远距离矩形跟踪 v1.3.0
 
 这是 MaixCAM Pro 原生 C++ 版本，保留矩形检测、预测 ROI、同帧全局恢复、
 目标保持、云台控制、UART1 通信、看门狗和机身屏幕显示。
@@ -6,9 +6,16 @@
 本版目标从“追求 60 FPS”调整为“约 50 FPS，优先提高 2 米小目标召回和移动连续性”。
 实机帧率仍以 `[PERF] fps=` 为准，不能用相机驱动的 `readback=60` 代替。
 
-## 1. v1.2.0 的关键变化
+## 1. v1.3.0 的关键变化
 
-- 相机采集仍为 `320x192 GRAYSCALE @ 60 FPS`，检测使用完整 `160x96`。
+- 相机采集仍为 `320x192 GRAYSCALE @ 60 FPS`，每帧保留 `160x96` 全局搜索。
+- 已锁定目标优先在原始 `320x192` 的预测小 ROI 内检测；视频中的同一 LOST 帧在
+  `160x96` 只剩碎裂轮廓，而原图能形成完整四边形。
+- 低清全局只要命中一次，就用下一帧原图小 ROI 做第二次确认，减少远距首次获取断续。
+- 无锁时每 12 帧补一次原图全局恢复，并使用独立两次确认状态，不会被中间低清 miss 清空。
+- 云台控制有效期仍为 120 ms；超过后立即 LOST/停车，但视觉内部重捕锚点保留 500 ms。
+  第 501 ms 起旧锚点先失效，目标必须重新经过两次全局确认。
+- 原图 ROI 限制在最多 `160x96` 个像素，近距离 ROI 太大时自动退回低清路径，控制算力。
 - 检测使用未经显示 LUT 修改的原始灰度；白位 245 和对比度 LUT 只在显示线程执行。
 - 最小矩形面积从 80 降到 40，最小短边从 6 降到 4。
 - 保留 `Canny 35/150 + Gaussian3 + 轮廓 + 四边形/直角验证`。
@@ -25,6 +32,8 @@
 主机回归覆盖 128 个远距离正样本：4 种小尺寸、2 档对比度、16 种像素相位，
 结果为 128/128；还覆盖弱对比 ROI 恢复、每帧 6-9 检测像素移动、突然反向、
 圆形/三角形/椭圆拒绝、跨画面候选跳变拒绝、HOLD/LOST、控制协议和 UART 故障分类。
+v1.3.0 另覆盖同一张 `320x192` 原图经 `INTER_AREA` 缩小后丢失四边形、原图恢复成功，
+以及 120 ms 停控、500 ms 重捕和过期边界重新确认。
 
 ## 2. 最终文件和哈希
 
@@ -37,15 +46,15 @@ dist/rectangle_tracker_cpp_release/
 Maix 应用安装包：
 
 ```text
-dist/rectangle_tracker_cpp_v1.2.0.zip
-SHA-256: 5063cdd771576cb575b20575b966ac3a769cd918d8ee2a1279f06a7cec4637ce
+dist/rectangle_tracker_cpp_v1.3.0.zip
+SHA-256: 3cc0c08d54ff09c3aa384146bf88b41c4cc5a1ce912a44e5e1d85324a8e09b1a
 ```
 
 主程序：
 
 ```text
 dist/rectangle_tracker_cpp_release/rectangle_tracker_cpp
-SHA-256: 1e80a0ab6b3f86789647247d16d476dd3c4564c36d9b4b056bd3e68a97c498fe
+SHA-256: 0c63dc169fa338c98433cd454cff638ffeb5a497242443870ce4376e082c6b71
 ```
 
 ## 3. 第一次真机运行
@@ -54,8 +63,11 @@ SHA-256: 1e80a0ab6b3f86789647247d16d476dd3c4564c36d9b4b056bd3e68a97c498fe
 
 在 Windows PowerShell 执行下面一整条命令。IP 不要加 `< >`：
 
+下面使用独立开发目录，不覆盖同学调云台时使用的
+`/root/rectangle_tracker_cpp_v120_release` 稳定版。
+
 ```powershell
-scp -r "C:\Users\Qiancheng\Documents\Codex\2026-07-18\miaxcam-pro\outputs\maixcam_pro_rectangle_cpp\dist\rectangle_tracker_cpp_release" root@10.84.181.98:/root/rectangle_tracker_cpp_v12_release
+scp -r "C:\Users\Qiancheng\Documents\Codex\2026-07-18\miaxcam-pro\outputs\maixcam_pro_rectangle_cpp\dist\rectangle_tracker_cpp_release" root@10.84.181.98:/root/rectangle_tracker_cpp_v130_dev
 ```
 
 输入设备密码后登录：
@@ -68,7 +80,7 @@ ssh root@10.84.181.98
 
 ```bash
 killall launcher_daemon 2>/dev/null
-cd /root/rectangle_tracker_cpp_v12_release
+cd /root/rectangle_tracker_cpp_v130_dev
 chmod +x rectangle_tracker_cpp
 export LD_LIBRARY_PATH="$PWD/dl_lib:${LD_LIBRARY_PATH:-}"
 ./rectangle_tracker_cpp
@@ -100,7 +112,8 @@ export LD_LIBRARY_PATH="$PWD/dl_lib:${LD_LIBRARY_PATH:-}"
 - 移动阶段 `detect_ok` 应保持较高，不能长期进入 LOST。
 - 远距离时 `roi_fb` 的使用次数增加是正常的，说明小轮廓恢复在维持已有目标。
 - `read_fail`、`TXE`、`SHORT`、`UNKNOWN` 必须保持 0。
-- 首次出现远距离目标会等待连续两帧确认，约增加 20-40 ms，不是漏检。
+- 首次出现远距离目标会等待两次关联确认；低清连续命中通常增加 20-40 ms，
+  仅靠周期原图恢复时可能增加约 300 ms，不是漏检。
 
 ## 5. UART1 接线
 

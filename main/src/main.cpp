@@ -200,16 +200,15 @@ int app_main(int, char **)
             "[INFO] Init done, starting main loop (%s)\n",
             rectcam::config::kBuildVersion);
         std::printf(
-            "[INFO] native exact detector every frame; capture=%dx%d ROI=%dx%d "
-            "global=%dx%d ROI scale=%.2f immediate global recovery=%d\n",
+            "[INFO] detector capture=%dx%d low-global=%dx%d native-ROI=enabled "
+            "native-global-period=%d anchor=%dms ROI scale=%.2f\n",
             kImageWidth,
             kImageHeight,
             kDetectionWidth,
             kDetectionHeight,
-            rectcam::config::kGlobalDetectionWidth,
-            rectcam::config::kGlobalDetectionHeight,
-            rectcam::config::kRoiSearchScale,
-            rectcam::config::kGlobalRecoveryOnFirstMiss ? 1 : 0);
+            rectcam::config::kHighResolutionRecoveryEveryFrames,
+            rectcam::config::kVisionReacquireAnchorMs,
+            rectcam::config::kRoiSearchScale);
         std::printf(
             "[INFO] asynchronous latest-frame display every %d vision frame(s)\n",
             rectcam::config::kDisplayEveryFrames);
@@ -291,7 +290,7 @@ int app_main(int, char **)
             const std::uint32_t now_ms = static_cast<std::uint32_t>(
                 maix::time::ticks_ms() & 0xFFFFFFFFULL);
             const rectcam::VisionResult result =
-                vision.process(detector_frame, now_ms);
+                vision.process(detector_frame, gray, now_ms);
             const std::uint64_t vision_end_us = maix::time::ticks_us();
 
             rectcam::Observation observation{};

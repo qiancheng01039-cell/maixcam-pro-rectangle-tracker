@@ -4,7 +4,7 @@
 
 namespace rectcam::config {
 
-constexpr const char *kBuildVersion = "maixcdk-1.2-longrange50";
+constexpr const char *kBuildVersion = "maixcdk-1.3-native-reacquire50";
 
 constexpr const char *kUartPort = "/dev/ttyS1";
 constexpr int kUartBaudrate = 115200;
