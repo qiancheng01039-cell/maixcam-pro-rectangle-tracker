@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 
+# 把交叉编译产物整理成 MaixCAM Pro 可安装 ZIP。
+# 初学者应区分“编译”和“打包”：编译生成 RISC-V 可执行文件，打包再加入 app.yaml
+# 和运行所需动态库。这里还统一 ZIP 内 Unix 权限、计算 SHA-256，并检查产物不比源码旧，
+# 避免误发布上一次编译留下的二进制。
+
 from pathlib import Path
 import copy
 import hashlib
@@ -12,6 +17,7 @@ import yaml
 
 
 def normalize_archive_modes(archive: Path) -> None:
+    # 重写 ZIP 权限：目录 755，普通文件 644，可执行文件和动态库 755。
     temporary = archive.with_suffix(archive.suffix + ".tmp")
     executable_suffix = "/rectangle_tracker_cpp"
     try:
@@ -40,6 +46,7 @@ def normalize_archive_modes(archive: Path) -> None:
 
 
 def sha256(path: Path) -> str:
+    # 分块计算 SHA-256；分块读取避免大文件一次性占满内存。
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
@@ -48,6 +55,7 @@ def sha256(path: Path) -> str:
 
 
 def update_release_info(project_dir: Path, archive: Path) -> None:
+    # 把真实文件名、大小和哈希写入发布清单，并立即回读验证。
     app_info = yaml.safe_load(
         (project_dir / "app.yaml").read_text(encoding="utf-8")
     )
@@ -71,6 +79,7 @@ def update_release_info(project_dir: Path, archive: Path) -> None:
 
 
 def main() -> None:
+    # 检查输入新鲜度，调用官方 maixtool 打包，再规范权限和清单。
     project_dir = Path(__file__).resolve().parent.parent
     executable = project_dir / "build" / "rectangle_tracker_cpp"
     if not executable.is_file():

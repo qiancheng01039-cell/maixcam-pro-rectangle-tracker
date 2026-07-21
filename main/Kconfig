@@ -1,1 +1,2 @@
-# Project-specific options can be added here.
+# 当前版本全部关键参数均固定在 include/*_config.hpp，以确保实机版本可复现。
+# 若以后把参数开放到 MaixCDK menuconfig，应在这里增加选项，并同步补充范围校验。

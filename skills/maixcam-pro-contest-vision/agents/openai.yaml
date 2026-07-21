@@ -1,0 +1,7 @@
+interface:
+  display_name: "MaixCAM Pro 竞赛视觉"
+  short_description: "移植、提帧、跟踪、通信与比赛交付的一体化工作流"
+  brand_color: "#167D6A"
+  default_prompt: "Use $maixcam-pro-contest-vision to audit this MaixCAM Pro vision task, build a frame budget, and produce a hardware-safe implementation and test plan."
+policy:
+  allow_implicit_invocation: true

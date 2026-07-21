@@ -1,3 +1,5 @@
+# MaixCDK 应用清单。id 同时决定 release 包内的可执行文件入口名称，不能随意修改。
+# 中文名称用于 MaixCAM Pro 机身应用列表；version 必须与发布 ZIP 文件名保持一致。
 id: rectangle_tracker_cpp
 name: Rectangle Tracker C++
 name[zh]: 矩形远距跟踪

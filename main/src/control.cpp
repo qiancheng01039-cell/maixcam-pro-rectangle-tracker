@@ -1,5 +1,12 @@
 #include "control.hpp"
 
+// 本文件把视觉观测转换为安全的云台命令，并维护到小车主控的 UART1 通信。
+// 对零基础读者，可把它分成三层：
+// 1. 数学层：Kalman/EMA 过滤像素抖动，PD 和速度前馈算出期望 RPM；
+// 2. 约束层：动态死区、限速、减速、反向保护和 240 RPM/s 斜率；
+// 3. 通信层：后台线程编码 Yaw/Pitch 帧，100/300 ms 看门狗负责自动停车。
+// 任何异常都优先“停止电机”，而不是为了继续运行吞掉错误。
+
 #include "maix_err.hpp"
 #include "maix_pinmap.hpp"
 #include "maix_uart.hpp"
@@ -34,6 +41,7 @@ void log_m0_error(const std::string &message)
     std::cerr << "[M0] " << message << std::endl;
 }
 
+// 查表函数从上到下寻找第一个超过阈值的档位。配置表必须按阈值从大到小排列。
 template <std::size_t N>
 int integer_table_lookup(
     const std::array<config::IntegerEntry, N> &table,
@@ -63,6 +71,9 @@ double scale_table_lookup(
     return table.back().scale;
 }
 
+// 一维“位置+速度”Kalman 滤波器。x_ 是位置，v_ 是速度，p** 是估计不确定度。
+// predict 用经过时间推测下一状态；update 用真实测量纠正。相比简单平均，它既能
+// 平滑噪声，又保留运动趋势，便于短暂漏检时继续预测。
 class Kalman1D {
 public:
     Kalman1D(double process_noise, double measurement_noise)
@@ -139,6 +150,8 @@ private:
     bool valid_ = false;
 };
 
+// 按真实时间计算权重的指数滑动平均。帧率波动时仍保持约 12 ms 的相同滤波延迟，
+// 不会像固定“每帧权重”那样在 20 FPS 和 60 FPS 下表现完全不同。
 class TimeEma {
 public:
     explicit TimeEma(double alpha) : alpha_(alpha) {}
@@ -166,6 +179,7 @@ private:
     std::optional<double> value_;
 };
 
+// 单轴 PD 计算结果。output 是未取整的目标 RPM，active=false 表示误差位于死区内。
 struct PdResult {
     double output = 0.0;
     int velocity_limit = 2;
@@ -173,6 +187,8 @@ struct PdResult {
     bool active = false;
 };
 
+// 自适应 PD：P（比例）让误差越大转得越快；D（微分）根据误差变化提前刹车。
+// 代码还根据距离、目标速度和过冲历史切换增益，兼顾快速跟随与中心稳定。
 class AdaptivePd {
 public:
     AdaptivePd(
@@ -333,6 +349,8 @@ std::uint32_t control_ticks_ms() noexcept
     return static_cast<std::uint32_t>(milliseconds);
 }
 
+// PImpl（指向实现的指针）把线程、互斥锁和 Maix UART 类型藏在 .cpp 中，使公开头文件
+// 更稳定。Impl 同时是共享状态容器：视觉线程写 latest 命令，服务线程读并发送。
 struct M0CommandChannel::Impl {
     struct DesiredCommand {
         int yaw_rpm = 0;
@@ -730,6 +748,8 @@ struct M0CommandChannel::Impl {
     }
 };
 
+// 协议帧是与小车主控约定的固定字节序列。字段位置和校验字节不能凭感觉修改；
+// 主机黄金帧测试会逐字节比较，确保重构后仍与 e25 通信格式一致。
 M0CommandChannel::EnableFrame M0CommandChannel::enable_frame(
     std::uint8_t address,
     bool enable)
@@ -1264,6 +1284,8 @@ void GimbalController::arm()
     impl_->channel->arm();
 }
 
+// 将相机 320x192 坐标线性映射到控制 320x240 坐标。中心点和面积都要缩放，
+// 否则距离模型与激光补偿会使用不同坐标尺度。
 MappedObservation GimbalController::map_observation(
     const Observation &observation) const
 {
@@ -1278,6 +1300,7 @@ MappedObservation GimbalController::map_observation(
     };
 }
 
+// 根据参考面积/距离执行平方根反比估计，并钳位到已标定的 500..1500 mm 范围。
 double GimbalController::estimate_distance(double mapped_area)
 {
     if (mapped_area <= 0.0) {
@@ -1330,6 +1353,8 @@ int GimbalController::bankers_round(double value)
     return static_cast<int>(rounded);
 }
 
+// 斜率限制把“本次想要的 RPM”变成“本周期允许到达的 RPM”。反向运动必须先减到
+// 接近零再换方向，避免齿隙冲击和云台因命令瞬时翻转而抖动。
 int GimbalController::slew_signed_rpm(
     int desired,
     std::optional<int> previous,
@@ -1373,6 +1398,11 @@ int GimbalController::slew_signed_rpm(
     return desired;
 }
 
+// 控制器每个视觉帧调用一次：
+// - OK：用真实中心更新 Kalman/EMA，计算误差和转速；
+// - HOLD：不注入伪测量，只用已有速度预测，最长 160 ms；
+// - LOST：立即发布零转速，超过 500 ms 后重置滤波器。
+// 最终转速还会经过死区、前馈、限速、减速和斜率限制，然后交给通信后台线程。
 void GimbalController::update(
     const Observation &observation,
     VisualStatus visual_status,

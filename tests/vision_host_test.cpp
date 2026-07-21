@@ -1,4 +1,8 @@
 #include <algorithm>
+
+// 视觉主机回归使用程序生成的灰度图，不依赖现场光照。它覆盖普通框、远距小框、
+// 弱边、移动、干扰物、HOLD/LOST 和显示颜色。测试的目的不是证明比赛现场必然命中，
+// 而是保证优化召回率时不会破坏已验证的关联、误检抑制和时序边界。
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -182,6 +186,7 @@ cv::Mat make_native_distant_target_frame(
     return frame;
 }
 
+// 检查显示 LUT 的对比度和白位映射，确认它不会溢出 0..255。
 void test_tone_lut()
 {
     const rectcam::ToneLut lut = rectcam::make_tone_lut();
@@ -191,6 +196,7 @@ void test_tone_lut()
     check(lut[100] == 95, "tone LUT matches the Python two-stage LUT");
 }
 
+// 检查直线交点、透视中心、矩形面积和双分辨率缩放的数学一致性。
 void test_geometry_and_scaling()
 {
     const cv::Point2d parallel = rectcam::line_intersection(
@@ -213,6 +219,7 @@ void test_geometry_and_scaling()
           "cyclic corner order survives scaling");
 }
 
+// 构造多个内外框和干扰框，验证几何过滤、同心合并以及历史目标关联。
 void test_filters_merge_and_association()
 {
     const rectcam::Rectangle threshold = make_rectangle(20, 20, 10, 8);
@@ -260,6 +267,7 @@ void test_filters_merge_and_association()
           "association rejects a distant distractor");
 }
 
+// 验证预测 ROI 不越界，并严格区分当前测量、160 ms HOLD 与超时 LOST。
 void test_roi_and_temporal_hold()
 {
     const auto roi = rectcam::predict_rectangle_roi(
@@ -292,6 +300,7 @@ void test_roi_and_temporal_hold()
           "hold zero enters LOST on the first miss");
 }
 
+// 从无锁开始连续两帧确认目标，随后验证已锁定帧优先走 ROI 路径。
 void test_vision_processor_acquire_and_roi()
 {
     rectcam::VisionProcessor processor;
@@ -334,6 +343,7 @@ void test_vision_processor_acquire_and_roi()
     }
 }
 
+// ROI 首次漏检时同帧启动全局恢复，防止快速移动目标等待下一周期才重捕。
 void test_vision_processor_global_recovery_on_first_miss()
 {
     rectcam::VisionProcessor processor;
@@ -362,6 +372,7 @@ void test_vision_processor_global_recovery_on_first_miss()
           "an unrecovered miss holds only the display rectangle");
 }
 
+// 连续漏检越过两个时间边界，验证显示保持、停车以及 500 ms 后清除旧锚点。
 void test_vision_processor_hold_lost_and_lock_clear()
 {
     rectcam::VisionProcessor processor;
@@ -402,6 +413,7 @@ void test_vision_processor_hold_lost_and_lock_clear()
           "the frame after LOST returns to full-frame search");
 }
 
+// 把目标放到画面边缘，验证轮廓检测和 ROI 裁剪不会越界或错误丢弃有效框。
 void test_detector_and_roi_boundary()
 {
     cv::Mat frame = cv::Mat::zeros(
@@ -437,6 +449,7 @@ void test_detector_and_roi_boundary()
     check(clipped.empty(), "internal ROI-edge pseudo rectangle is rejected");
 }
 
+// 用接近最小尺寸且处于不同像素相位的矩形检查下采样对齐敏感性。
 void test_global_detector_near_minimum_alignment()
 {
     int baseline_detections = 0;
@@ -496,6 +509,7 @@ void test_global_detector_near_minimum_alignment()
           "global detector rejects deterministic low-level sensor noise");
 }
 
+// 组合尺寸、对比度、模糊、噪声和像素相位，验证远距小目标召回及弱边 ROI 恢复。
 void test_distant_target_recall_and_roi_fallback()
 {
     const std::array<cv::Size, 4> target_sizes{{
@@ -604,6 +618,7 @@ void test_distant_target_recall_and_roi_fallback()
           "distant-target matrix");
 }
 
+// 让小目标逐帧移动并加入圆形/其他矩形，验证预测关联不断锁且不会跳到干扰物。
 void test_distant_target_motion_and_distractors()
 {
     rectcam::VisionProcessor jumping_acquisition;
@@ -696,6 +711,7 @@ void test_distant_target_motion_and_distractors()
               std::to_string(ellipse_result.global_attempted ? 1 : 0) + ")");
 }
 
+// 低清轮廓破碎时使用 320x192 ROI，随后验证短时旧锚点能帮助重新捕获。
 void test_high_resolution_roi_and_anchor_reacquire()
 {
     const cv::Mat initial_low = make_distant_target_frame(
@@ -768,6 +784,7 @@ void test_high_resolution_roi_and_anchor_reacquire()
           "an expired anchor requires a fresh two-frame global acquisition");
 }
 
+// 无锁时每八帧才运行昂贵的原图全局搜索，并在发现候选后紧接下一帧确认。
 void test_periodic_high_resolution_global_recovery()
 {
     const cv::Mat capture = make_capture_target_frame(
@@ -801,6 +818,7 @@ void test_periodic_high_resolution_global_recovery()
           "the next-frame native confirmation recovers a low-resolution miss");
 }
 
+// 验证原图 12x7 量级小目标可恢复，同时调度器不会每帧耗费原图全局算力。
 void test_native_small_target_recovery_and_scheduler()
 {
     const cv::Mat blank_low(rectcam::config::kDetectionHeight,
@@ -879,6 +897,7 @@ void test_native_small_target_recovery_and_scheduler()
           "(confirmed=" + std::to_string(confirmed_weak_pairs) + ")");
 }
 
+// 原图确认失败不能形成无限重试；同一帧仍应让低清全局路径获得执行机会。
 void test_native_retry_is_bounded_and_yields_to_low_global()
 {
     const cv::Mat blank_low(rectcam::config::kDetectionHeight,
@@ -948,6 +967,7 @@ void test_native_retry_is_bounded_and_yields_to_low_global()
           "a failed native retry yields to associated low-resolution recovery");
 }
 
+// 在旧锚点尚未过期时，验证原图小 ROI 可以从长一点的漏检中找回同一目标。
 void test_stale_anchor_native_recovery()
 {
     const cv::Mat initial_low = make_distant_target_frame(
@@ -1013,6 +1033,7 @@ void test_stale_anchor_native_recovery()
     }
 }
 
+// 120 ms 恢复时限按真实时间触发，不应受“每八帧”计数器当前相位影响。
 void test_stale_native_recovery_deadline_is_phase_independent()
 {
     const cv::Mat initial_low = make_distant_target_frame(
@@ -1061,6 +1082,7 @@ void test_stale_native_recovery_deadline_is_phase_independent()
           "off-cycle native confirmation completes before the 160 ms hold");
 }
 
+// 原图恢复无候选时，本帧继续低清搜索，避免昂贵路径失败后白白浪费一帧。
 void test_native_miss_yields_to_low_global_same_frame()
 {
     const cv::Mat initial_low = make_distant_target_frame(
@@ -1096,6 +1118,7 @@ void test_native_miss_yields_to_low_global_same_frame()
           "a native miss yields to an associated low candidate in the same frame");
 }
 
+// 500 ms 锚点过期必须同时清掉原图待确认候选，防止陈旧目标突然恢复成已锁定。
 void test_anchor_expiry_clears_native_confirmation()
 {
     const cv::Mat initial_low = make_distant_target_frame(
@@ -1145,6 +1168,7 @@ void test_anchor_expiry_clears_native_confirmation()
           "an expired native pending target requires two fresh low samples");
 }
 
+// 用多种小椭圆和圆形验证高分辨率恢复仍要求四边支撑，不能只靠 minAreaRect 误锁。
 void test_native_recovery_rejects_round_distractor()
 {
     const cv::Mat blank_low(rectcam::config::kDetectionHeight,
@@ -1210,6 +1234,7 @@ void test_native_recovery_rejects_round_distractor()
     }
 }
 
+// 连续 200 帧移动弱边目标，检查长时间运行中的 ROI 恢复稳定性和状态连续性。
 void test_long_weak_native_roi_sequence()
 {
     const cv::Mat initial_low = make_distant_target_frame(
@@ -1266,6 +1291,7 @@ void test_long_weak_native_roi_sequence()
           "weak native ROI sequence exercises the relaxed fallback path");
 }
 
+// 原图首次发现只建立 provisional 候选，下一帧关联成功后才允许正式锁定。
 void test_high_resolution_provisional_acquisition()
 {
     const cv::Mat first_low = make_distant_target_frame(
@@ -1290,6 +1316,7 @@ void test_high_resolution_provisional_acquisition()
           "a native ROI confirms an intermittent low-resolution acquisition");
 }
 
+// 检查 BGR/RGB 两种显示路径的对角线、FPS 和 LOST 颜色，防止通道颠倒。
 void test_overlay_colors()
 {
     cv::Mat image = cv::Mat::zeros(192, 320, CV_8UC3);

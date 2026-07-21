@@ -1,5 +1,10 @@
 #include "main.h"
 
+// 应用总入口。它只负责“组织”各模块，不在这里重复实现算法：
+// 安全启动 UART -> 初始化灰度相机 -> AE 预热并固定 12 ms 曝光 -> 启动异步显示
+// -> 逐帧读取、缩小、检测、控制、统计 -> 按键/异常退出时依次停车和释放资源。
+// 这种顺序非常重要：先建立安全通信，才能保证相机初始化失败时云台仍会停止。
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +40,7 @@ using rectcam::config::kDetectionWidth;
 using rectcam::config::kImageHeight;
 using rectcam::config::kImageWidth;
 
+// 启动阶段日志写到 stderr 并立即刷新。设备若卡住，可从最后一条 [BOOT] 定位步骤。
 void boot_stage(const char *stage)
 {
     std::fprintf(stderr, "[BOOT] %s\n", stage);
@@ -54,6 +60,8 @@ const char *ae_mode_name(maix::camera::AeMode mode)
     }
 }
 
+// 先让自动曝光观察环境，再把曝光缩短到 12 ms，并按“曝光×增益近似等亮度”计算
+// 新增益。这样减少运动拖影的同时，尽量保持画面亮度；最后读取实际值做容差校验。
 int configure_camera(maix::camera::Camera &camera)
 {
     boot_stage("camera_auto_exposure_begin");
@@ -137,6 +145,7 @@ int configure_camera(maix::camera::Camera &camera)
     return target_gain;
 }
 
+// 相机驱动回传后再次确认尺寸和类型，避免错误格式进入 OpenCV 热路径。
 void validate_gray_frame(const cv::Mat &gray)
 {
     if (gray.empty() || gray.type() != CV_8UC1) {
@@ -147,6 +156,8 @@ void validate_gray_frame(const cv::Mat &gray)
     }
 }
 
+// 真正的应用生命周期。局部对象配合 RAII：函数正常返回或抛出异常时，析构函数
+// 都会自动停止线程、关闭 UART 和释放多媒体资源。
 int app_main(int, char **)
 {
     boot_stage("app_main_enter");
@@ -226,6 +237,8 @@ int app_main(int, char **)
         std::uint64_t frame_index = 0;
         int consecutive_read_failures = 0;
         bool camera_faulted = false;
+        // 连续读帧失败采用“立即停控、允许两次恢复、第三次退出”的策略。一次超时可能
+        // 只是驱动抖动，不能立刻结束；但从第一次失败起云台就必须停止，不能沿用旧命令。
         const auto handle_camera_read_failure =
             [&](const char *detail,
                 std::uint64_t wall_start_us,
@@ -247,10 +260,13 @@ int app_main(int, char **)
                 }
             };
 
+        // 主循环每次迭代处理一帧。need_exit 会响应机身 OK 键、MaixVision 停止和系统退出。
         while (!maix::app::need_exit()) {
+            // 先检查后台线程，避免显示/UART 已故障而视觉还继续产生运动命令。
             controller.ensure_healthy();
             display.ensure_healthy();
 
+            // camera->read 的 true 表示阻塞等待新帧，250 ms 超时防止驱动永久卡死。
             const std::uint64_t frame_start_us = maix::time::ticks_us();
             std::unique_ptr<maix::image::Image> image;
             try {
@@ -266,6 +282,7 @@ int app_main(int, char **)
                     "camera returned no image", frame_start_us, read_end_us);
                 continue;
             }
+            // 这里的 fps 由真实帧到达时间计算；camera->fps() 只是配置回读，不能代替它。
             const double fps = fps_meter.tick(frame_start_us);
             consecutive_read_failures = 0;
             if (camera_faulted) {
@@ -273,11 +290,14 @@ int app_main(int, char **)
                 camera_faulted = false;
             }
 
+            // image2cv(copy=false) 尽量让 OpenCV 直接查看相机内存，减少一次整帧复制。
+            // gray 的生命周期不能超过 image；本循环内所有视觉处理都在 image 释放前完成。
             cv::Mat gray;
             maix::err::check_raise(
                 maix::image::image2cv(*image, gray, false, false),
                 "image2cv failed");
             validate_gray_frame(gray);
+            // INTER_AREA 适合缩小图像：它综合覆盖区域像素，比随便抽样更不易让细线消失。
             cv::resize(
                 gray,
                 detector_frame,
@@ -289,10 +309,14 @@ int app_main(int, char **)
 
             const std::uint32_t now_ms = static_cast<std::uint32_t>(
                 maix::time::ticks_ms() & 0xFFFFFFFFULL);
+            // 同时传入低清图和原图。VisionProcessor 自己决定本帧使用便宜全局搜索，
+            // 还是原图小 ROI；调用者不需要复制两套状态机。
             const rectcam::VisionResult result =
                 vision.process(detector_frame, gray, now_ms);
             const std::uint64_t vision_end_us = maix::time::ticks_us();
 
+            // 只有 has_measurement 才生成控制观测。HOLD 的 display 旧框不会被错误地
+            // 当成新测量注入滤波器，控制器只按历史速度进行有限时预测。
             rectcam::Observation observation{};
             if (result.has_measurement) {
                 observation = rectcam::rectangle_observation(result.measurement);
@@ -300,6 +324,8 @@ int app_main(int, char **)
             controller.update(observation, result.status, now_ms);
             const std::uint64_t control_end_us = maix::time::ticks_us();
 
+            // 每四帧向显示线程提交一次。取模为 0 表示第 0、4、8... 帧；检测和控制
+            // 仍然逐帧执行，因此降低屏幕刷新不会降低云台控制更新频率。
             if (frame_index % rectcam::config::kDisplayEveryFrames == 0) {
                 display.submit(
                     gray,
@@ -310,6 +336,8 @@ int app_main(int, char **)
             ++frame_index;
             const std::uint64_t frame_end_us = maix::time::ticks_us();
 
+            // 分段耗时使用同一微秒时钟相减。报告能区分瓶颈来自读帧、缩放、视觉、
+            // 控制还是显示，避免仅凭一个总 FPS 猜测优化方向。
             rectcam::FrameTiming timing{};
             timing.wall_start_us = frame_start_us;
             timing.wall_end_us = frame_end_us;
@@ -335,6 +363,7 @@ int app_main(int, char **)
             }
         }
 
+        // 正常退出也先让控制器确认 STOP/DISABLE，再停显示；安全停车失败会返回错误。
         const bool controller_closed_safely = controller.close();
         display.stop();
         if (!controller_closed_safely) {
@@ -343,6 +372,8 @@ int app_main(int, char **)
         }
         return 0;
     } catch (...) {
+        // catch(...) 捕获所有异常类型。清理代码本身也可能失败，所以内部再用小 try/catch，
+        // 尽最大努力停车，同时保留原异常给最外层打印。
         try {
             controller.set_source_fault(true);
         } catch (...) {

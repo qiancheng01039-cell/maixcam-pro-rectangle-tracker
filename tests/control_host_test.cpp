@@ -1,4 +1,7 @@
 #include <array>
+
+// 控制与通信主机回归。测试把 UART 写入替换为内存记录器，因此可以检查每个协议
+// 字节、看门狗时间点和异常返回值，而不会真的让电机转动。任何 FAIL 都表示不能发布。
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -99,6 +102,7 @@ std::shared_ptr<rectcam::M0CommandChannel> make_channel(FrameRecorder &recorder)
         false);
 }
 
+// 场景：给定已知地址和转速。期望：编码结果与小车主控约定的黄金字节完全一致。
 void test_protocol_golden_frames()
 {
     using Channel = rectcam::M0CommandChannel;
@@ -119,6 +123,7 @@ void test_protocol_golden_frames()
           "F6 negative pitch frame matches the vehicle protocol");
 }
 
+// 场景：半整数舍入、加减速和反向。期望：无方向偏差且 RPM 每周期不越过斜率限制。
 void test_bankers_rounding_and_slew()
 {
     using Controller = rectcam::GimbalController;
@@ -150,6 +155,7 @@ void test_bankers_rounding_and_slew()
           "every non-zero motor command is raised to the 2 RPM floor");
 }
 
+// 场景：大/中/小误差及短暂漏检。期望：使用最终 15/12 RPM 参数并只预测 160 ms。
 void test_final_control_tuning_and_prediction_hold()
 {
     check(rectcam::config::kPanMaximumRpm == 15 &&
@@ -203,6 +209,7 @@ void test_final_control_tuning_and_prediction_hold()
     check(controller.close(), "final tuning controller closes safely");
 }
 
+// 场景：不同图像点和矩形面积。期望：坐标、面积、距离及激光 Y 补偿映射正确。
 void test_mapping_distance_and_laser()
 {
     FrameRecorder recorder;
@@ -241,6 +248,7 @@ void test_mapping_distance_and_laser()
     check(recorder.close_calls == 1, "injected UART closer runs once");
 }
 
+// 场景：通信对象刚构造。期望：先向两个电机发送 STOP/DISABLE，不允许意外启动。
 void test_initial_safe_state()
 {
     FrameRecorder recorder;
@@ -259,6 +267,7 @@ void test_initial_safe_state()
     check(channel->close(), "initial-safe channel closes safely");
 }
 
+// 场景：视觉不再发布新命令。期望：100 ms 发送 STOP，300 ms 发送 DISABLE。
 void test_source_watchdogs()
 {
     FrameRecorder recorder;
@@ -333,6 +342,7 @@ void test_source_watchdogs()
     check(channel->close(), "watchdog test channel closes safely");
 }
 
+// 场景：底层只写出部分字节。期望：判为严重通信错误并进入安全态，而非发送残帧。
 void test_short_write_failure()
 {
     FrameRecorder recorder;
@@ -362,6 +372,7 @@ void test_short_write_failure()
     check(channel->close(), "short-write test recovers for safe close");
 }
 
+// 场景：驱动返回既非字节数也非已知错误码。期望：归类 UNKNOWN 并触发故障保护。
 void test_unknown_write_result()
 {
     FrameRecorder recorder;

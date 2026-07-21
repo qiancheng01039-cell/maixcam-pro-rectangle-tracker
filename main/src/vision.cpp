@@ -1,5 +1,13 @@
 #include "vision.hpp"
 
+// 本文件是视觉算法主体。每一帧的通俗处理流程如下：
+// 1. 相机给出 320x192 单通道灰度图，主循环缩小成 160x96 搜索图；
+// 2. 未锁定时在低清全图找四边形，并周期性用原图补查很小的远距目标；
+// 3. 锁定后只在预测 ROI 内搜索，减少要处理的像素和干扰物；
+// 4. 严格四边形失败时，仅在小 ROI 内启用低阈值弱边缘恢复；
+// 5. 新目标要连续两帧确认，短暂漏检进入 HOLD，超时才进入 LOST。
+// 所有检测都只使用原始灰度，屏幕对比度 LUT 不会污染算法输入。
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -15,12 +23,15 @@ namespace {
 constexpr double kGeometryEpsilon = 1.0e-9;
 constexpr double kPi = 3.141592653589793238462643383279502884;
 
+// 毫秒计数最终会回绕。先转成 32 位再做无符号减法，可正确处理短时间跨回绕。
 std::uint32_t elapsed_tick_ms(std::uint64_t now_ms, std::uint64_t then_ms)
 {
     return static_cast<std::uint32_t>(now_ms) -
            static_cast<std::uint32_t>(then_ms);
 }
 
+// cv::Mat 是 OpenCV 的图像容器；CV_8UC1 表示每像素 8 位、只有一个灰度通道。
+// 在入口立刻检查，可把格式错误变成清晰异常，而不是后面随机崩溃或识别全错。
 void require_gray_u8(const cv::Mat &frame, const char *name)
 {
     if (frame.empty() || frame.type() != CV_8UC1) {
@@ -38,6 +49,7 @@ void require_drawable_u8(const cv::Mat &frame)
     }
 }
 
+// 把浮点像素坐标转换为整数，使用“到偶数舍入”消除长期总向同一边取整的偏差。
 int round_to_int(double value)
 {
     if (!std::isfinite(value) ||
@@ -65,6 +77,7 @@ std::uint8_t rounded_u8(float value)
     return static_cast<std::uint8_t>(round_to_int(clipped));
 }
 
+// 计算一个角两条边的夹角余弦。矩形应接近 90 度，因此余弦绝对值应接近 0。
 double corner_cosine(const cv::Point &previous,
                      const cv::Point &vertex,
                      const cv::Point &following)
@@ -80,6 +93,7 @@ double corner_cosine(const cv::Point &previous,
     return (dx1 * dx2 + dy1 * dy2) / denominator;
 }
 
+// IoU=交集面积/并集面积，范围 0..1。越接近 1，两个矩形越像同一个目标。
 double bounding_box_iou(const Rectangle &first, const Rectangle &second)
 {
     const double left = std::max(first.x, second.x);
@@ -174,6 +188,7 @@ cv::Point2d perspective_circle_point(
                        center.y + vy * radius_value * 0.5);
 }
 
+// 预先为 256 个灰度值计算显示结果。后续每帧只查表，避免逐像素做浮点运算。
 ToneLut make_tone_lut(double contrast_gain,
                       double contrast_pivot,
                       int white_level)
@@ -220,6 +235,9 @@ void apply_tone_lut_in_place(cv::Mat &gray, const ToneLut &lut)
     apply_tone_lut(gray, gray, lut);
 }
 
+// 严格检测的输入是可修改灰度工作图。函数先用 3x3 GaussianBlur 消除单像素噪声，
+// 再用 Canny 把亮度变化变成边缘。findContours 找封闭轮廓，approxPolyDP 把许多
+// 轮廓点压缩成四个角。最后检查凸性、面积、边长和四个近似直角，才输出矩形。
 std::vector<Rectangle> detect_rectangles(cv::Mat &working_gray,
                                          cv::Size reference_size,
                                          cv::Point coordinate_offset,
@@ -534,6 +552,8 @@ std::vector<Rectangle> detect_small_rectangles_fallback(
 
 } // namespace
 
+// 第二层过滤不再查看原图，只根据几何量排除过小、过扁、占画面异常的候选。
+// “绝对像素门限”保证角点足够清楚，“面积比例门限”让不同分辨率具有相近标准。
 std::vector<FilteredRectangle> filter_rectangles(
     const std::vector<Rectangle> &rectangles,
     int image_width,
@@ -576,6 +596,8 @@ std::vector<FilteredRectangle> filter_rectangles(
     return valid;
 }
 
+// 黑色胶带有内沿和外沿，Canny 会看到两个中心几乎相同的框。此函数把它们分组，
+// 每组保留更能代表靶纸外框的候选，避免同一个物体被当成两个目标。
 std::vector<FilteredRectangle> merge_concentric(
     const std::vector<FilteredRectangle> &rectangles,
     double center_merge_distance)
@@ -623,6 +645,8 @@ std::optional<Rectangle> select_best_rectangle(
     return best->rectangle;
 }
 
+// 关联并非简单选“最大框”。先计算候选与预测框的 IoU、中心距离和面积倍率；
+// 满足门限后再综合评分。这样旁边出现更大的矩形时，锁定目标也不容易瞬间跳走。
 std::optional<Rectangle> select_associated_rectangle(
     const std::vector<Rectangle> &rectangles,
     const Rectangle &predicted_rectangle,
@@ -676,6 +700,8 @@ std::optional<Rectangle> select_associated_rectangle(
     return best;
 }
 
+// ROI 是下一帧真正进行边缘检测的小矩形区域。它以目标为中心按 scale 扩张，
+// 再加 minimum_margin 并裁到图像边界；center_offset 是速度预测产生的像素位移。
 std::optional<cv::Rect> predict_rectangle_roi(const Rectangle &rectangle,
                                                cv::Size image_size,
                                                double scale,
@@ -1048,6 +1074,8 @@ std::vector<Rectangle> VisionProcessor::detect_roi_exact(
                              &roi_edge_buffer_);
 }
 
+// 弱边恢复只在预测 ROI 内运行：较低 Canny 阈值找回灰暗边缘，3x3 闭运算连接
+// 断裂的小线段，再以 minAreaRect 拟合。它比严格路径宽松，因此不能用于全图常开。
 std::vector<Rectangle> VisionProcessor::detect_roi_fallback(
     const cv::Mat &detection_gray,
     const cv::Rect &roi)
@@ -1136,6 +1164,8 @@ std::optional<Rectangle> VisionProcessor::select_associated(
                                        maximum_center_ratio);
 }
 
+// 第一次候选写入 pending，下一帧若仍能关联才真正返回。超过最大间隔或位置/面积
+// 不一致就重新计数。这一帧延迟换来对反光、噪点和偶然四边形的显著抑制。
 std::optional<Rectangle> VisionProcessor::confirm_acquisition(
     const std::optional<Rectangle> &candidate,
     std::uint64_t now_ms)
@@ -1241,6 +1271,8 @@ Rectangle VisionProcessor::predict_from_last(std::uint64_t now_ms) const
                                 prediction_y);
 }
 
+// 接受真实测量时更新中心速度。速度采用 EMA，既能跟随移动，又避免一帧角点抖动
+// 把下一帧 ROI 预测到错误位置。只有此函数能刷新“最后真实测量时间”。
 void VisionProcessor::accept_measurement(const Rectangle &rectangle,
                                           std::uint64_t now_ms)
 {
@@ -1300,6 +1332,10 @@ VisionResult VisionProcessor::process(const cv::Mat &detection_gray,
     return process_impl(detection_gray, &capture_gray, now_ms);
 }
 
+// 每帧总调度。阅读时抓住两个状态：have lock（已有可信目标）和 no lock。
+// 有锁时优先使用便宜且抗干扰的预测 ROI；失败后按受控预算逐级恢复。无锁时低清
+// 全局每帧运行，高分辨率全局每 8 帧补查一次。任何候选都要经过关联/两帧确认，
+// 任何漏检都由 TemporalRectangleHold 决定 OK/HOLD/LOST，绝不直接沿用旧框冒充测量。
 VisionResult VisionProcessor::process_impl(const cv::Mat &detection_gray,
                                            const cv::Mat *capture_gray,
                                            std::uint64_t now_ms)

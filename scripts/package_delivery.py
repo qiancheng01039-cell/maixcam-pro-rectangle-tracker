@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 
+# 生成给队友或评审电脑保存的完整交付压缩包。
+# 与“机身安装 ZIP”不同，完整交付包同时包含源码、发布目录、构建说明和哈希。
+# 脚本主动排除 .git、build、dist 中间目录和缓存，避免把历史垃圾或私密仓库元数据带出。
+
 import hashlib
 from pathlib import Path
 import re
@@ -12,6 +16,7 @@ EXCLUDED_PARTS = {".git", "build", "dist", ".build", "__pycache__"}
 
 
 def sha256(path: Path) -> str:
+    # 以 1 MiB 为块计算文件指纹，用于传输后确认文件没有损坏。
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
@@ -25,6 +30,7 @@ def add_bytes(
     data: bytes,
     mode: int = 0o644,
 ) -> None:
+    # 向 ZIP 写入字节，并显式保存 Linux 文件类型和权限。
     info = zipfile.ZipInfo(name)
     info.create_system = 3
     info.compress_type = zipfile.ZIP_DEFLATED
@@ -42,6 +48,7 @@ def add_file(
 
 
 def source_files(project_dir: Path):
+    # 按稳定顺序枚举项目自有源码，跳过构建产物和版本库内部文件。
     for path in sorted(project_dir.rglob("*")):
         if not path.is_file():
             continue
@@ -52,6 +59,7 @@ def source_files(project_dir: Path):
 
 
 def main() -> None:
+    # 核对必需产物，组装 release/source，最后写入可追溯清单。
     project_dir = Path(__file__).resolve().parent.parent
     app_text = (project_dir / "app.yaml").read_text(encoding="utf-8")
     match = re.search(r"^version:\s*(\S+)\s*$", app_text, re.MULTILINE)

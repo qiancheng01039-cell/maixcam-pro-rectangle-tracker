@@ -1,5 +1,7 @@
 #pragma once
 
+// 主机 UART 替身只模拟打开、完整写入和关闭语义；故障场景由测试注入的 writer 覆盖。
+
 #include "maix_err.hpp"
 
 #include <cstdint>

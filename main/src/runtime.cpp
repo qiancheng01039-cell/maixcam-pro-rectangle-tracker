@@ -1,5 +1,9 @@
 #include "runtime.hpp"
 
+// 本文件处理“不应该阻塞视觉热路径”的工作：机身屏幕显示和性能统计。
+// 显示采用单元素最新帧槽：如果屏幕还没画完，新帧会覆盖旧待显示帧。这样画面可能
+// 少显示几帧，但永远尽量显示最新状态，不会让 30 ms 的 show() 拖慢检测和控制。
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -30,6 +34,7 @@ AsyncDisplay::~AsyncDisplay()
     stop();
 }
 
+// 创建工作线程后等待初始化结果，确保 start 返回时屏幕已可用或异常已明确回传。
 void AsyncDisplay::start()
 {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -52,6 +57,8 @@ void AsyncDisplay::start()
     }
 }
 
+// clone() 复制灰度图，保证主线程下一帧复用相机缓冲时，显示线程仍持有稳定数据。
+// pending_ 已存在时直接覆盖并记 dropped，这属于主动丢弃过时显示帧。
 void AsyncDisplay::submit(
     const cv::Mat &gray,
     const Rectangle *rectangle,
@@ -113,6 +120,8 @@ void AsyncDisplay::stop() noexcept
     }
 }
 
+// 工作线程入口声明 noexcept：所有异常都捕获进 error_，再由主线程 ensure_healthy
+// 重新抛出。异常不能跨线程自动传播，因此必须显式保存 exception_ptr。
 void AsyncDisplay::run() noexcept
 {
     try {
@@ -208,6 +217,7 @@ void AsyncDisplay::run() noexcept
     }
 }
 
+// FPS=1/平均帧间隔。使用 30 帧滑动窗，既不会像瞬时值乱跳，也能较快反映负载变化。
 double RollingFps::tick(std::uint64_t now_us)
 {
     if (previous_us_ != 0) {
