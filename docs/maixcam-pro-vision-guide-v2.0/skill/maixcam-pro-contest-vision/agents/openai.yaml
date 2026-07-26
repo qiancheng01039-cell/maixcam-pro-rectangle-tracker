@@ -1,0 +1,6 @@
+interface:
+  display_name: "MaixCAM Pro 竞赛视觉"
+  short_description: "算法选型、提帧、不断锁、板端 I/O 安全与可复现交付"
+  default_prompt: "使用 $maixcam-pro-contest-vision 审计这个 MaixCAM Pro 视觉任务，先完成能力探测、证据矩阵、算法选型和帧龄预算，再给出可回退的实现与真机验收方案。"
+policy:
+  allow_implicit_invocation: true

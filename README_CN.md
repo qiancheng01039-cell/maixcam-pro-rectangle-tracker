@@ -154,3 +154,23 @@ CLEAN_BUILD=0 bash scripts/build_release.sh
 ```bash
 bash tests/run_host_tests.sh
 ```
+
+## 8. MaixCAM Pro 视觉开发公开教材
+
+仓库同时收录了独立的 **MaixCAM Pro 视觉开发公开版 v2.0**。它只针对
+MaixCAM Pro，包含从相机、图像格式、传统视觉、NPU、移动目标跟踪、性能与帧龄，
+到板载 GPIO/UART/PWM、应用打包和公开发布的中文资料，以及可安装的 Codex Skill。
+
+- [在线阅读与文件导航](docs/maixcam-pro-vision-guide-v2.0/README.md)
+- [下载完整 ZIP](releases/MaixCAM_Pro_视觉开发公开版_v2.0.zip)
+- [查看 Codex Skill](docs/maixcam-pro-vision-guide-v2.0/skill/maixcam-pro-contest-vision/SKILL.md)
+- [校验文件](docs/maixcam-pro-vision-guide-v2.0/SHA256SUMS.txt)
+
+ZIP SHA-256：
+
+```text
+ED1F8564D59B4D7EDD7568902A79A4E7B6D2BC80CEAB58F7385C5FB50C75ABEE
+```
+
+公开教材采用 CC BY 4.0，许可证位于教材目录。它不修改矩形跟踪程序的版本、
+硬件基线或测试结论；两部分的证据边界分别维护。
